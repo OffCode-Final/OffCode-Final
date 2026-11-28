@@ -7,6 +7,7 @@ import os from 'node:os';
 import qrcode from 'qrcode-terminal';
 import { FilePersistence } from './persistence.js';
 import { setupWSConnection, setPersistence, docs, roomPasswords, createdRooms, roomBans, isUserBanned, disconnectRoomUser } from './utils.js';
+import { createRuntimesManager } from './runtimes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,10 +57,15 @@ export function createSyncServer({
   host = process.env.HOST || '0.0.0.0',
   dataDir = process.env.DATA_DIR || path.join(__dirname, 'data'),
   clientDir = process.env.CLIENT_DIR || path.resolve(__dirname, '../client/dist'),
-  verbose = true
+  verbose = true,
+  runtimesManager = null
 } = {}) {
   const persistence = new FilePersistence(dataDir);
   setPersistence(persistence);
+  const ownedRuntimes = !runtimesManager;
+  const runtimes = runtimesManager || createRuntimesManager({
+    autoStartJob: true
+  });
 
   function readJsonBody(req) {
     return new Promise((resolve) => {
@@ -81,7 +87,6 @@ export function createSyncServer({
       req.on('error', () => resolve(null));
     });
   }
-
   const server = http.createServer(async (req, res) => {
     // Global CORS headers for cross-origin access
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -96,6 +101,25 @@ export function createSyncServer({
 
     const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = parsedUrl.pathname;
+
+    // Runtime versions & remote execution API
+    if (pathname === '/api/runtimes' && req.method === 'GET') {
+      try {
+        const refresh = parsedUrl.searchParams.get('refresh') === '1';
+        const payload = await runtimes.getRuntimesPayload({ refresh });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload, null, 2));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Failed to read runtimes' }));
+      }
+      return;
+    }
+
+    if (pathname === '/api/run' && req.method === 'POST') {
+      await runtimes.proxyRunRequest(req, res);
+      return;
+    }
 
     // Health endpoint
     if (pathname === '/health') {
@@ -430,7 +454,7 @@ export function createSyncServer({
     const pathname = parsedUrl.pathname;
 
     // Don't upgrade plain HTTP endpoints
-    if (pathname === '/health' || pathname === '/rooms') {
+    if (pathname === '/health' || pathname === '/rooms' || pathname.startsWith('/rooms/') || pathname.startsWith('/api/')) {
       socket.destroy();
       return;
     }
@@ -484,6 +508,9 @@ export function createSyncServer({
   });
 
   const stop = () => new Promise((resolve) => {
+    if (ownedRuntimes) {
+      runtimes.stopBackgroundJob();
+    }
     if (!running) {
       resolve();
       return;
@@ -511,7 +538,7 @@ export function createSyncServer({
     });
   });
 
-  return { server, wss, persistence, docs, start, stop, port, host };
+  return { server, wss, persistence, docs, runtimes, start, stop, port, host };
 }
 
 // Auto-start when executed directly from CLI: `node server/index.js`

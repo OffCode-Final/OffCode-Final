@@ -1,0 +1,222 @@
+{
+  "$schema": "./runtimes.schema.json",
+  "schemaVersion": 1,
+  "description": "Single source of truth for OffCode runnable languages, official version resolvers, and install/execution commands. Never hardcode version numbers here.",
+  "languages": [
+    {
+      "id": "python",
+      "name": "Python",
+      "extensions": ["py"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "hybrid",
+      "browserRuntime": {
+        "engine": "pyodide",
+        "npmPackage": "pyodide",
+        "lockPath": "client/public/pyodide/pyodide-lock.json"
+      },
+      "resolver": {
+        "primary": "python-org",
+        "fallback": "endoflife-python"
+      },
+      "install": {
+        "method": "python-source",
+        "sourceBaseUrl": "https://www.python.org/ftp/python"
+      },
+      "compileCommand": null,
+      "runCommand": ["python3", "{file}"],
+      "versionCommand": ["python3", "--version"],
+      "heavy": false,
+      "notes": "Runs offline in the browser via Pyodide WASM and on the remote runner via CPython."
+    },
+    {
+      "id": "nodejs",
+      "name": "Node.js (JavaScript)",
+      "extensions": ["js", "jsx", "mjs"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "hybrid",
+      "browserRuntime": {
+        "engine": "web-worker",
+        "workerPath": "/js-worker.js"
+      },
+      "resolver": {
+        "primary": "nodejs-dist",
+        "fallback": "endoflife-nodejs"
+      },
+      "install": {
+        "method": "nodejs-binary",
+        "sourceBaseUrl": "https://nodejs.org/dist"
+      },
+      "compileCommand": null,
+      "runCommand": ["node", "{file}"],
+      "versionCommand": ["node", "--version"],
+      "heavy": false,
+      "notes": "Plain JS runs offline in a sandboxed Web Worker; Node.js executes JS/MJS on the remote runner."
+    },
+    {
+      "id": "typescript",
+      "name": "TypeScript",
+      "extensions": ["ts", "tsx"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "npm-typescript",
+        "fallback": "github-typescript"
+      },
+      "install": {
+        "method": "npm-global",
+        "packageName": "typescript"
+      },
+      "compileCommand": ["tsc", "--target", "ES2022", "--module", "commonjs", "--jsx", "react", "--outDir", "{outDir}", "{file}"],
+      "runCommand": ["node", "{outJs}"],
+      "versionCommand": ["tsc", "--version"],
+      "heavy": false
+    },
+    {
+      "id": "go",
+      "name": "Go",
+      "extensions": ["go"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "go-dev",
+        "fallback": "endoflife-go"
+      },
+      "install": {
+        "method": "go-binary",
+        "sourceBaseUrl": "https://go.dev/dl"
+      },
+      "compileCommand": ["go", "build", "-o", "{out}", "{file}"],
+      "runCommand": ["{out}"],
+      "versionCommand": ["go", "version"],
+      "heavy": false
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "extensions": ["rs"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "rust-channel",
+        "fallback": "github-rust"
+      },
+      "install": {
+        "method": "rust-tarball",
+        "sourceBaseUrl": "https://static.rust-lang.org/dist"
+      },
+      "compileCommand": ["rustc", "-O", "{file}", "-o", "{out}"],
+      "runCommand": ["{out}"],
+      "versionCommand": ["rustc", "--version"],
+      "heavy": true,
+      "notes": "rustc + LLVM linking require >=1 GB RAM for non-trivial programs; exceeds Render 512 MB free tier."
+    },
+    {
+      "id": "php",
+      "name": "PHP",
+      "extensions": ["php"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "php-net",
+        "fallback": "endoflife-php"
+      },
+      "install": {
+        "method": "php-source",
+        "sourceBaseUrl": "https://www.php.net/distributions"
+      },
+      "compileCommand": null,
+      "runCommand": ["php", "{file}"],
+      "versionCommand": ["php", "--version"],
+      "heavy": false
+    },
+    {
+      "id": "ruby",
+      "name": "Ruby",
+      "extensions": ["rb"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "ruby-lang",
+        "fallback": "endoflife-ruby"
+      },
+      "install": {
+        "method": "ruby-source",
+        "sourceBaseUrl": "https://cache.ruby-lang.org/pub/ruby"
+      },
+      "compileCommand": null,
+      "runCommand": ["ruby", "{file}"],
+      "versionCommand": ["ruby", "--version"],
+      "heavy": false
+    },
+    {
+      "id": "java",
+      "name": "Java",
+      "extensions": ["java"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "adoptium-ga",
+        "fallback": "endoflife-java"
+      },
+      "install": {
+        "method": "adoptium-tarball",
+        "sourceBaseUrl": "https://api.adoptium.net/v3"
+      },
+      "compileCommand": ["javac", "-d", "{outDir}", "{file}"],
+      "runCommand": ["java", "-Xmx256m", "-cp", "{outDir}", "{mainClass}"],
+      "versionCommand": ["java", "-version"],
+      "heavy": true,
+      "notes": "JVM + javac startup and heap allocation need >=512 MB-1 GB RAM."
+    },
+    {
+      "id": "c",
+      "name": "C (GCC)",
+      "extensions": ["c"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "gnu-gcc-ftp",
+        "fallback": "gcc-releases-html"
+      },
+      "install": {
+        "method": "gcc-source",
+        "sourceBaseUrl": "https://ftp.gnu.org/gnu/gcc"
+      },
+      "compileCommand": ["gcc", "-O2", "{file}", "-o", "{out}"],
+      "runCommand": ["{out}"],
+      "versionCommand": ["gcc", "--version"],
+      "heavy": true,
+      "notes": "GCC compilation uses significant RAM and disk space."
+    },
+    {
+      "id": "cpp",
+      "name": "C++ (G++)",
+      "extensions": ["cpp", "cc", "cxx"],
+      "policy": "stable",
+      "pinnedVersion": null,
+      "runnerMode": "remote",
+      "resolver": {
+        "primary": "gnu-gcc-ftp",
+        "fallback": "gcc-releases-html"
+      },
+      "install": {
+        "method": "gcc-source",
+        "sourceBaseUrl": "https://ftp.gnu.org/gnu/gcc"
+      },
+      "compileCommand": ["g++", "-std=c++23", "-O2", "{file}", "-o", "{out}"],
+      "runCommand": ["{out}"],
+      "versionCommand": ["g++", "--version"],
+      "heavy": true,
+      "notes": "g++ template/STL compilation often spikes >512 MB RAM."
+    }
+  ]
+}
