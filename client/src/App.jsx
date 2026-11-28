@@ -2140,6 +2140,9 @@ export default function App() {
           const parsedError = parsePythonTraceback(data || message, code, runFile, lineOffset || 0)
           appendRunItem(runId, { kind: 'error', parsedError })
           finishRun(runId, 'error', null)
+        }
+      }
+
       worker.onerror = (err) => {
         if (activeRunIdRef.current !== runId) return
         pythonWorkerRef.current = null

@@ -59,6 +59,18 @@ export function pickUniqueColor(takenColors = [], preferredColor = null) {
   return COLLABORATOR_PALETTE[0]
 }
 
+export function getHttpServerUrl() {
+  if (typeof window !== 'undefined' && window.location) {
+    const loc = window.location
+    if (loc.port === '5173') {
+      const hostname = loc.hostname || 'localhost'
+      return `http://${hostname}:1234`
+    }
+    return loc.origin
+  }
+  return 'http://localhost:1234'
+}
+
 export const ALLOWED_EXTENSIONS = [
   'py',
   'js',
