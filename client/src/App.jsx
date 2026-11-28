@@ -15,6 +15,7 @@ import {
   getFileExtension,
   getLanguageName,
   getDefaultServerUrl,
+  getHttpServerUrl,
   resolveHtmlAssets,
   normalizeLineEndings,
   SUPPORTED_EXTENSIONS,
@@ -23,6 +24,7 @@ import {
   copyToClipboard,
   COLLABORATOR_PALETTE
 } from './utils/helpers'
+import { getRuntimeBadgeModel, getRuntimeIdForFile } from './utils/runtimes'
 
 import JoinScreen from './components/JoinScreen'
 import TopBar from './components/TopBar'
@@ -43,6 +45,7 @@ import { loadAiUsage, addUsageSample, resetAiUsage } from './utils/aiStorage'
 import { DEFAULT_PREFS } from './components/CustomizePopover'
 import { runRemoteCode, isOnlineLanguage } from './run/remote.js'
 import { parsePythonTraceback, parseJsError, parseHtmlError } from './utils/errorParser'
+import RuntimesPanel from './components/RuntimesPanel'
 import {
   isFileSystemAccessSupported,
   isSaveFilePickerSupported,
@@ -136,6 +139,9 @@ export default function App() {
   const autoSaveTimersRef = useRef({})
   const failedAutoSaveRef = useRef(new Set())
   const fallbackFileInputRef = useRef(null)
+  const [runtimesInfo, setRuntimesInfo] = useState(null)
+  const [isRuntimesOpen, setIsRuntimesOpen] = useState(false)
+  const [isRuntimesLoading, setIsRuntimesLoading] = useState(false)
 
   // Live Cursors & Follow State
   const [followingUserId, setFollowingUserId] = useState(null)
@@ -450,6 +456,29 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id))
     }, 4000)
   }, [])
+
+  const remoteRunAbortRef = useRef(null)
+
+  const fetchRuntimes = useCallback(async (forceRefresh = false) => {
+    setIsRuntimesLoading(true)
+    try {
+      const base = getHttpServerUrl()
+      const url = `${base}/api/runtimes${forceRefresh ? '?refresh=1' : ''}`
+      const res = await fetch(url, { headers: { Accept: 'application/json' } })
+      if (res.ok) {
+        const data = await res.json()
+        setRuntimesInfo(data)
+      }
+    } catch (_) {
+      // Offline / server unreachable: keep existing cached info gracefully
+    } finally {
+      setIsRuntimesLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchRuntimes(false)
+  }, [fetchRuntimes])
 
   // Dynamic document title
   useEffect(() => {
@@ -2005,6 +2034,54 @@ export default function App() {
     })
   }, [resetRunItems])
 
+  const runRemoteExecution = useCallback(async (languageId, fileName, sourceCode) => {
+    if (remoteRunAbortRef.current) {
+      remoteRunAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    remoteRunAbortRef.current = controller
+
+    try {
+      const res = await fetch(`${getHttpServerUrl()}/api/run`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: languageId,
+          filename: fileName,
+          code: sourceCode,
+          userId: session?.userName || 'anon'
+        })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (remoteRunAbortRef.current === controller) {
+        remoteRunAbortRef.current = null
+      }
+
+      if (!res.ok || data.unavailable) {
+        setIsRunning(false)
+        addOutput('stderr', data.error || `Remote runner unavailable (HTTP ${res.status}).`)
+        return { fallbackRecommended: Boolean(data.unavailable) }
+      }
+
+      if (data.stdout) addOutput('stdout', data.stdout)
+      if (data.stderr) addOutput('stderr', data.stderr)
+      setIsRunning(false)
+      const dur = typeof data.durationMs === 'number' ? `${(data.durationMs / 1000).toFixed(3)}s` : 'done'
+      const verSuffix = data.version ? ` (${languageId} ${data.version})` : ''
+      addOutput('status', `Finished in ${dur}${verSuffix}`)
+      return { ok: true }
+    } catch (err) {
+      if (remoteRunAbortRef.current === controller) {
+        remoteRunAbortRef.current = null
+      }
+      if (err?.name === 'AbortError') return { aborted: true }
+      setIsRunning(false)
+      addOutput('stderr', `Remote runner unreachable (${err?.message || 'offline'}). Python, JS, and HTML remain available offline.`)
+      return { fallbackRecommended: true }
+    }
+  }, [addOutput, session?.userName])
+
   // Run Code
   const handleRunCode = useCallback(() => {
     if (!activeFile || !activeYText) return
@@ -2063,9 +2140,6 @@ export default function App() {
           const parsedError = parsePythonTraceback(data || message, code, runFile, lineOffset || 0)
           appendRunItem(runId, { kind: 'error', parsedError })
           finishRun(runId, 'error', null)
-        }
-      }
-
       worker.onerror = (err) => {
         if (activeRunIdRef.current !== runId) return
         pythonWorkerRef.current = null
@@ -2382,6 +2456,8 @@ export default function App() {
         isCustomizeOpen={isCustomizeOpen}
         canRunActive={canRunActive}
         runTooltipText={runTooltipText}
+        runtimesInfo={runtimesInfo}
+        onOpenRuntimes={() => setIsRuntimesOpen(true)}
       />
 
       {/* Stopped by Host Banner */}
@@ -2629,6 +2705,8 @@ export default function App() {
           theme={theme}
           onToggleTheme={handleToggleTheme}
           aiInlineStatus={aiInlineStatus}
+          runtimeBadge={getRuntimeBadgeModel(activeFile, runtimesInfo)}
+          onOpenRuntimes={() => setIsRuntimesOpen(true)}
         />
       )}
 
@@ -3046,6 +3124,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Language Runtimes & Versions Panel */}
+      <RuntimesPanel
+        isOpen={isRuntimesOpen}
+        onClose={() => setIsRuntimesOpen(false)}
+        runtimesInfo={runtimesInfo}
+        isLoading={isRuntimesLoading}
+        onRefresh={() => fetchRuntimes(true)}
+      />
     </div>
   )
 }

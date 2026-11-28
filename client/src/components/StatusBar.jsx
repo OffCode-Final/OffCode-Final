@@ -1,4 +1,4 @@
-import { Wifi, WifiOff, Users, Code, Crown } from 'lucide-react'
+import { Wifi, WifiOff, Users, Code, Crown, Cpu } from 'lucide-react'
 
 export default function StatusBar({
   status,
@@ -10,7 +10,9 @@ export default function StatusBar({
   mode,
   theme,
   onToggleTheme,
-  aiInlineStatus = null
+  aiInlineStatus = null,
+  runtimeBadge,
+  onOpenRuntimes
 }) {
   const getStatusColor = () => {
     switch (status) {
@@ -105,6 +107,18 @@ export default function StatusBar({
             <Code size={12} className="status-icon" />
             <span>{activeLanguage}</span>
           </span>
+        )}
+
+        {onOpenRuntimes && (
+          <button
+            type="button"
+            className="status-bar-item status-bar-btn"
+            onClick={onOpenRuntimes}
+            title={runtimeBadge ? runtimeBadge.title : 'Open Runtimes & Versions panel'}
+          >
+            <Cpu size={12} className="status-icon" />
+            <span>{runtimeBadge ? `${runtimeBadge.label} (${runtimeBadge.badgeText})` : 'Runtimes'}</span>
+          </button>
         )}
 
         <span className="status-bar-item" title="Collaborators currently connected">

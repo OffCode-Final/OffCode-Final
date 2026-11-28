@@ -1,0 +1,158 @@
+name: Update Language Runtimes
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: update-runtimes
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/offcode-runner
+
+jobs:
+  update-runtimes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Save previous lockfile
+        run: cp runtimes/runtimes.lock.json /tmp/runtimes.lock.prev.json
+
+      - name: Resolve latest official versions
+        id: resolve
+        run: |
+          node scripts/resolve-versions.js --write --json > /tmp/resolve-result.json
+          HAS_UPDATES=$(node -e "const r=require('/tmp/resolve-result.json'); console.log(r.updates.length > 0 ? 'true' : 'false');")
+          echo "has_updates=$HAS_UPDATES" >> "$GITHUB_OUTPUT"
+          node -e "const r=require('/tmp/resolve-result.json'); console.log('Updates:', JSON.stringify(r.updates));"
+
+      - name: Stop if nothing is newer
+        if: steps.resolve.outputs.has_updates != 'true'
+        run: echo "All runtimes are already at their latest stable versions." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Docker Buildx
+        if: steps.resolve.outputs.has_updates == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: steps.resolve.outputs.has_updates == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build candidate runner image (linux/amd64)
+        if: steps.resolve.outputs.has_updates == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.runner
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:candidate
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run smoke tests inside candidate image
+        if: steps.resolve.outputs.has_updates == 'true'
+        id: smoke
+        continue-on-error: true
+        run: |
+          docker run --rm --network=none ${{ env.IMAGE_NAME }}:candidate \
+            node /app/scripts/smoke-test-runner.js --json > /tmp/smoke-report.json
+
+      - name: Reconcile lockfile with smoke test results
+        if: steps.resolve.outputs.has_updates == 'true'
+        id: reconcile
+        run: |
+          node scripts/update-runtimes.js --mode=reconcile \
+            --prev-lock=/tmp/runtimes.lock.prev.json \
+            --lock=runtimes/runtimes.lock.json \
+            --smoke=/tmp/smoke-report.json \
+            --summary=/tmp/runtime-summary.md \
+            --write > /tmp/reconcile-result.json
+          cat /tmp/runtime-summary.md >> "$GITHUB_STEP_SUMMARY"
+          SHOULD_DEPLOY=$(node -e "const r=require('/tmp/reconcile-result.json'); console.log((r.shouldDeploy || r.partialDeploy) ? 'true' : 'false');")
+          PARTIAL=$(node -e "const r=require('/tmp/reconcile-result.json'); console.log(r.partialDeploy ? 'true' : 'false');")
+          HAS_REJECTED=$(node -e "const r=require('/tmp/reconcile-result.json'); console.log(r.rejectedUpdates.length > 0 ? 'true' : 'false');")
+          COMMIT_MSG=$(node -e "const r=require('/tmp/reconcile-result.json'); console.log(r.commitMessage);")
+          echo "should_deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+          echo "partial=$PARTIAL" >> "$GITHUB_OUTPUT"
+          echo "has_rejected=$HAS_REJECTED" >> "$GITHUB_OUTPUT"
+          echo "commit_msg=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
+
+      - name: Rebuild runner image keeping previous versions for failed languages
+        if: steps.resolve.outputs.has_updates == 'true' && steps.reconcile.outputs.partial == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.runner
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:candidate
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Re-verify partial image smoke tests
+        if: steps.resolve.outputs.has_updates == 'true' && steps.reconcile.outputs.partial == 'true'
+        run: |
+          docker run --rm --network=none ${{ env.IMAGE_NAME }}:candidate \
+            node /app/scripts/smoke-test-runner.js
+
+      - name: Push verified runner image to GHCR
+        if: steps.resolve.outputs.has_updates == 'true' && steps.reconcile.outputs.should_deploy == 'true'
+        run: |
+          DATE_TAG=$(date -u +%Y-%m-%d)
+          docker tag ${{ env.IMAGE_NAME }}:candidate ${{ env.IMAGE_NAME }}:$DATE_TAG
+          docker tag ${{ env.IMAGE_NAME }}:candidate ${{ env.IMAGE_NAME }}:latest
+          docker push ${{ env.IMAGE_NAME }}:$DATE_TAG
+          docker push ${{ env.IMAGE_NAME }}:latest
+
+      - name: Commit updated runtimes.lock.json
+        if: steps.resolve.outputs.has_updates == 'true' && steps.reconcile.outputs.should_deploy == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add runtimes/runtimes.lock.json
+          if ! git diff --cached --quiet; then
+            git commit -m "${{ steps.reconcile.outputs.commit_msg }}"
+            git push
+          fi
+
+      - name: Trigger Render deploy hook
+        if: steps.resolve.outputs.has_updates == 'true' && steps.reconcile.outputs.should_deploy == 'true'
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsSL -X POST "$RENDER_DEPLOY_HOOK_URL"
+          else
+            echo "RENDER_DEPLOY_HOOK_URL secret is not set; skipping Render deploy hook."
+          fi
+
+      - name: Open or update GitHub Issue on smoke test failure
+        if: steps.resolve.outputs.has_updates == 'true' && steps.reconcile.outputs.has_rejected == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXISTING=$(gh issue list --state open --search "Runtime auto-update failure in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file /tmp/runtime-summary.md
+          else
+            gh issue create --title "Runtime auto-update failure" --body-file /tmp/runtime-summary.md
+          fi

@@ -1,0 +1,152 @@
+# syntax=docker/dockerfile:1.7
+# OffCode Isolated Multi-Language Code Runner Image (linux/amd64)
+# Installs every runtime strictly from runtimes/runtimes.lock.json (never hardcoded versions).
+
+FROM --platform=linux/amd64 debian:bookworm-slim AS base-tools
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl xz-utils tar gzip bzip2 jq \
+    build-essential pkg-config binutils \
+    libssl-dev zlib1g-dev libffi-dev libreadline-dev libsqlite3-dev \
+    libyaml-dev libgmp-dev libmpfr-dev libmpc-dev libxml2-dev \
+    libbz2-dev liblzma-dev uuid-dev tk-dev bison flex \
+    && rm -rf /var/lib/apt/lists/*
+COPY runtimes/runtimes.lock.json /tmp/runtimes.lock.json
+
+# 1. Python (CPython compiled from official python.org tarball)
+FROM base-tools AS python-builder
+RUN set -eux; \
+    VER=$(jq -r '.runtimes.python.version' /tmp/runtimes.lock.json); \
+    URL=$(jq -r '.runtimes.python.url' /tmp/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/python.tar.xz; \
+    mkdir -p /tmp/python-src; \
+    tar -xJf /tmp/python.tar.xz -C /tmp/python-src --strip-components=1; \
+    cd /tmp/python-src; \
+    ./configure --prefix=/opt/python --with-ensurepip=install; \
+    make -j"$(nproc)"; \
+    make install; \
+    rm -rf /tmp/python.tar.xz /tmp/python-src
+
+# 2. PHP (CLI compiled from official php.net tarball with sha256 verification)
+FROM base-tools AS php-builder
+RUN set -eux; \
+    URL=$(jq -r '.runtimes.php.url' /tmp/runtimes.lock.json); \
+    SHA=$(jq -r '.runtimes.php.checksum // empty' /tmp/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/php.tar.xz; \
+    if [ -n "$SHA" ]; then echo "$SHA  /tmp/php.tar.xz" | sha256sum -c -; fi; \
+    mkdir -p /tmp/php-src; \
+    tar -xJf /tmp/php.tar.xz -C /tmp/php-src --strip-components=1; \
+    cd /tmp/php-src; \
+    ./configure --prefix=/opt/php --disable-cgi --enable-mbstring --with-openssl --with-zlib; \
+    make -j"$(nproc)"; \
+    make install; \
+    rm -rf /tmp/php.tar.xz /tmp/php-src
+
+# 3. Ruby (compiled from official cache.ruby-lang.org tarball)
+FROM base-tools AS ruby-builder
+RUN set -eux; \
+    URL=$(jq -r '.runtimes.ruby.url' /tmp/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/ruby.tar.xz; \
+    mkdir -p /tmp/ruby-src; \
+    tar -xJf /tmp/ruby.tar.xz -C /tmp/ruby-src --strip-components=1; \
+    cd /tmp/ruby-src; \
+    ./configure --prefix=/opt/ruby --disable-install-doc; \
+    make -j"$(nproc)"; \
+    make install; \
+    rm -rf /tmp/ruby.tar.xz /tmp/ruby-src
+
+# 4. GCC / G++ (compiled from official ftp.gnu.org tarball)
+FROM base-tools AS gcc-builder
+RUN set -eux; \
+    URL=$(jq -r '.runtimes.c.url' /tmp/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/gcc.tar.xz; \
+    mkdir -p /tmp/gcc-src /tmp/gcc-build; \
+    tar -xJf /tmp/gcc.tar.xz -C /tmp/gcc-src --strip-components=1; \
+    cd /tmp/gcc-src && ./contrib/download_prerequisites; \
+    cd /tmp/gcc-build; \
+    /tmp/gcc-src/configure --prefix=/opt/gcc --enable-languages=c,c++ --disable-multilib --disable-bootstrap; \
+    make -j"$(nproc)"; \
+    make install-strip; \
+    rm -rf /tmp/gcc.tar.xz /tmp/gcc-src /tmp/gcc-build
+
+# 5. Final Runtime Stage
+FROM --platform=linux/amd64 debian:bookworm-slim AS runtime
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl xz-utils jq binutils libc6-dev make \
+    libssl3 zlib1g libffi8 libreadline8 libsqlite3-0 libyaml-0-2 libxml2 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY runtimes/runtimes.lock.json /app/runtimes/runtimes.lock.json
+COPY runtimes/runtimes.config.json /app/runtimes/runtimes.config.json
+
+# Node.js + TypeScript (verified by SHA-256 from lockfile)
+RUN set -eux; \
+    URL=$(jq -r '.runtimes.nodejs.url' /app/runtimes/runtimes.lock.json); \
+    SHA=$(jq -r '.runtimes.nodejs.checksum // empty' /app/runtimes/runtimes.lock.json); \
+    TS_VER=$(jq -r '.runtimes.typescript.version' /app/runtimes/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/node.tar.xz; \
+    if [ -n "$SHA" ]; then echo "$SHA  /tmp/node.tar.xz" | sha256sum -c -; fi; \
+    mkdir -p /opt/node; \
+    tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1; \
+    /opt/node/bin/npm install -g "typescript@${TS_VER}"; \
+    rm -f /tmp/node.tar.xz
+
+# Go (verified by SHA-256 from lockfile)
+RUN set -eux; \
+    URL=$(jq -r '.runtimes.go.url' /app/runtimes/runtimes.lock.json); \
+    SHA=$(jq -r '.runtimes.go.checksum // empty' /app/runtimes/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/go.tar.gz; \
+    if [ -n "$SHA" ]; then echo "$SHA  /tmp/go.tar.gz" | sha256sum -c -; fi; \
+    tar -xzf /tmp/go.tar.gz -C /opt; \
+    rm -f /tmp/go.tar.gz
+
+# Rust (standalone official installer verified by SHA-256 from lockfile)
+RUN set -eux; \
+    URL=$(jq -r '.runtimes.rust.url' /app/runtimes/runtimes.lock.json); \
+    SHA=$(jq -r '.runtimes.rust.checksum // empty' /app/runtimes/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/rust.tar.xz; \
+    if [ -n "$SHA" ]; then echo "$SHA  /tmp/rust.tar.xz" | sha256sum -c -; fi; \
+    mkdir -p /tmp/rust-src; \
+    tar -xJf /tmp/rust.tar.xz -C /tmp/rust-src --strip-components=1; \
+    /tmp/rust-src/install.sh --prefix=/opt/rust --without=rust-docs; \
+    rm -rf /tmp/rust.tar.xz /tmp/rust-src
+
+# Java (Adoptium JDK verified by SHA-256 from lockfile)
+RUN set -eux; \
+    URL=$(jq -r '.runtimes.java.url' /app/runtimes/runtimes.lock.json); \
+    SHA=$(jq -r '.runtimes.java.checksum // empty' /app/runtimes/runtimes.lock.json); \
+    curl -fsSL "$URL" -o /tmp/jdk.tar.gz; \
+    if [ -n "$SHA" ]; then echo "$SHA  /tmp/jdk.tar.gz" | sha256sum -c -; fi; \
+    mkdir -p /opt/java; \
+    tar -xzf /tmp/jdk.tar.gz -C /opt/java --strip-components=1; \
+    rm -f /tmp/jdk.tar.gz
+
+# Copy compiled Python, PHP, Ruby, GCC from parallel builders
+COPY --from=python-builder /opt/python /opt/python
+COPY --from=php-builder /opt/php /opt/php
+COPY --from=ruby-builder /opt/ruby /opt/ruby
+COPY --from=gcc-builder /opt/gcc /opt/gcc
+
+RUN echo "/opt/gcc/lib64" > /etc/ld.so.conf.d/opt-gcc.conf && ldconfig
+
+ENV JAVA_HOME=/opt/java
+ENV GOROOT=/opt/go
+ENV PATH="/opt/python/bin:/opt/node/bin:/opt/go/bin:/opt/rust/bin:/opt/php/bin:/opt/ruby/bin:/opt/java/bin:/opt/gcc/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ENV RUNNER_PATH="${PATH}"
+
+# Runner Node service + in-container smoke tests
+WORKDIR /app/runner
+COPY runner/package.json runner/server.js ./
+COPY scripts/resolve-versions.js scripts/smoke-test-runner.js /app/scripts/
+
+# Dedicated non-root user
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin runner && \
+    chown -R runner:runner /app /tmp
+USER runner
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8080/health || exit 1
+
+CMD ["node", "server.js"]

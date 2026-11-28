@@ -24,9 +24,11 @@ import {
   WifiOff,
   Terminal,
   FileUp,
-  Sparkles
+  Sparkles,
+  Cpu
 } from 'lucide-react'
 import { getFileExtension, copyToClipboard } from '../utils/helpers'
+import { isRunnableFile, getRuntimeBadgeModel } from '../utils/runtimes'
 import { UNSUPPORTED_FS_TOOLTIP } from '../utils/diskLink'
 import UpdateLogsModal from './UpdateLogsModal'
 import { UPDATE_LOGS } from '../data/updateLogs'
@@ -115,7 +117,9 @@ export default function TopBar({
   onToggleCustomize,
   isCustomizeOpen = false,
   canRunActive = false,
-  runTooltipText = 'Run code (Ctrl+Enter)'
+  runTooltipText = 'Run code (Ctrl+Enter)',
+  runtimesInfo = null,
+  onOpenRuntimes
 }) {
   const [copied, setCopied] = useState(false)
   const [isMoreOpen, setIsMoreOpen] = useState(false)
@@ -168,6 +172,7 @@ export default function TopBar({
     }
   }
 
+  const runtimeBadge = getRuntimeBadgeModel(activeFile, runtimesInfo)
   return (
     <header className="topbar">
       {/* Left: Favicon mark, separator, room chip, host badge, mode switch, proposals */}
@@ -318,6 +323,23 @@ export default function TopBar({
             >
               <Play size={14} strokeWidth={1.75} />
               <span>Run</span>
+            </button>
+          )}
+
+          {onOpenRuntimes && (
+            <button
+              type="button"
+              className="btn-flat btn-secondary runtime-pill-btn"
+              onClick={onOpenRuntimes}
+              title={runtimeBadge ? runtimeBadge.title : 'Inspect installed & latest language runtime versions'}
+            >
+              <Cpu size={12} />
+              <span>{runtimeBadge ? runtimeBadge.label : 'Runtimes'}</span>
+              {runtimeBadge && (
+                <span className={`runtime-badge runtime-badge-${runtimeBadge.badgeVariant}`}>
+                  {runtimeBadge.badgeText}
+                </span>
+              )}
             </button>
           )}
 
