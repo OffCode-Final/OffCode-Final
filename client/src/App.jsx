@@ -24,7 +24,7 @@ import {
   copyToClipboard,
   COLLABORATOR_PALETTE
 } from './utils/helpers'
-import { getRuntimeBadgeModel, getRuntimeIdForFile } from './utils/runtimes'
+import { getRuntimeBadgeModel } from './utils/runtimes'
 
 import JoinScreen from './components/JoinScreen'
 import TopBar from './components/TopBar'
@@ -458,8 +458,6 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id))
     }, 4000)
   }, [])
-
-  const remoteRunAbortRef = useRef(null)
 
   const fetchRuntimes = useCallback(async (forceRefresh = false) => {
     setIsRuntimesLoading(true)
@@ -2112,54 +2110,6 @@ export default function App() {
       allowInteractive: false
     })
   }, [resetRunItems])
-
-  const runRemoteExecution = useCallback(async (languageId, fileName, sourceCode) => {
-    if (remoteRunAbortRef.current) {
-      remoteRunAbortRef.current.abort()
-    }
-    const controller = new AbortController()
-    remoteRunAbortRef.current = controller
-
-    try {
-      const res = await fetch(`${getHttpServerUrl()}/api/run`, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          language: languageId,
-          filename: fileName,
-          code: sourceCode,
-          userId: session?.userName || 'anon'
-        })
-      })
-      const data = await res.json().catch(() => ({}))
-      if (remoteRunAbortRef.current === controller) {
-        remoteRunAbortRef.current = null
-      }
-
-      if (!res.ok || data.unavailable) {
-        setIsRunning(false)
-        addOutput('stderr', data.error || `Remote runner unavailable (HTTP ${res.status}).`)
-        return { fallbackRecommended: Boolean(data.unavailable) }
-      }
-
-      if (data.stdout) addOutput('stdout', data.stdout)
-      if (data.stderr) addOutput('stderr', data.stderr)
-      setIsRunning(false)
-      const dur = typeof data.durationMs === 'number' ? `${(data.durationMs / 1000).toFixed(3)}s` : 'done'
-      const verSuffix = data.version ? ` (${languageId} ${data.version})` : ''
-      addOutput('status', `Finished in ${dur}${verSuffix}`)
-      return { ok: true }
-    } catch (err) {
-      if (remoteRunAbortRef.current === controller) {
-        remoteRunAbortRef.current = null
-      }
-      if (err?.name === 'AbortError') return { aborted: true }
-      setIsRunning(false)
-      addOutput('stderr', `Remote runner unreachable (${err?.message || 'offline'}). Python, JS, and HTML remain available offline.`)
-      return { fallbackRecommended: true }
-    }
-  }, [addOutput, session?.userName])
 
   // Run Code
   const handleRunCode = useCallback(() => {
