@@ -576,19 +576,91 @@ const setErrorHighlightEffect = StateEffect.define()
 const setAiGhostEffect = StateEffect.define()
 
 class AiInlineGhostWidget extends WidgetType {
-  constructor(text) {
+  constructor(text, activeIndex = 0, totalCandidates = 1) {
     super()
     this.text = text
+    this.activeIndex = activeIndex
+    this.totalCandidates = totalCandidates
   }
   eq(other) {
-    return other.text === this.text
+    return (
+      other.text === this.text &&
+      other.activeIndex === this.activeIndex &&
+      other.totalCandidates === this.totalCandidates
+    )
   }
-  toDOM() {
-    const span = document.createElement('span')
-    span.className = 'cm-inline-ghost cm-ai-inline-ghost'
-    span.setAttribute('aria-hidden', 'true')
-    span.textContent = this.text
-    return span
+  toDOM(view) {
+    const wrap = document.createElement('span')
+    wrap.className = 'cm-ai-inline-wrap'
+
+    const ghostSpan = document.createElement('span')
+    ghostSpan.className = 'cm-inline-ghost cm-ai-inline-ghost'
+    ghostSpan.setAttribute('aria-hidden', 'true')
+    ghostSpan.textContent = this.text
+    wrap.appendChild(ghostSpan)
+
+    const toolbar = document.createElement('span')
+    toolbar.className = 'cm-ai-ghost-toolbar'
+    toolbar.setAttribute('aria-label', 'AI suggestion controls')
+
+    const makeBtn = (label, title, className, onClick) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = `cm-ai-tb-btn ${className || ''}`.trim()
+      btn.textContent = label
+      btn.title = title
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      })
+      btn.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        onClick()
+        view.focus()
+      })
+      return btn
+    }
+
+    toolbar.appendChild(
+      makeBtn('‹', 'Previous suggestion (Alt+[)', '', () => {
+        view.dom.dispatchEvent(new CustomEvent('offcode-ai-cycle', { detail: { dir: -1 }, bubbles: true }))
+      })
+    )
+    const countSpan = document.createElement('span')
+    countSpan.className = 'cm-ai-tb-count'
+    countSpan.textContent = `${this.activeIndex + 1}/${this.totalCandidates}`
+    toolbar.appendChild(countSpan)
+    toolbar.appendChild(
+      makeBtn('›', 'Next / alternative suggestion (Alt+])', '', () => {
+        view.dom.dispatchEvent(new CustomEvent('offcode-ai-cycle', { detail: { dir: 1 }, bubbles: true }))
+      })
+    )
+    toolbar.appendChild(
+      makeBtn('Tab', 'Accept full suggestion (Tab)', 'cm-ai-tb-accept', () => {
+        acceptAiInlineGhost(view)
+      })
+    )
+    toolbar.appendChild(
+      makeBtn('Word', 'Accept next word (Ctrl+Right)', '', () => {
+        acceptAiInlineWord(view)
+      })
+    )
+    if (this.text.includes('\n')) {
+      toolbar.appendChild(
+        makeBtn('Line', 'Accept next line (Ctrl+Shift+Right)', '', () => {
+          acceptAiInlineLine(view)
+        })
+      )
+    }
+    toolbar.appendChild(
+      makeBtn('×', 'Dismiss (Esc)', '', () => {
+        dismissAiInlineGhost(view)
+      })
+    )
+
+    wrap.appendChild(toolbar)
+    return wrap
   }
   ignoreEvent() {
     return true
@@ -606,7 +678,18 @@ const aiGhostField = StateField.define({
         if (!next || !next.text || next.pos < 0 || next.pos > tr.state.doc.length) {
           return null
         }
-        return { pos: next.pos, text: next.text }
+        const candidates =
+          Array.isArray(next.candidates) && next.candidates.length > 0
+            ? next.candidates
+            : [next.text]
+        const activeIndex = Math.max(0, Math.min(next.activeIndex || 0, candidates.length - 1))
+        return {
+          pos: next.pos,
+          text: candidates[activeIndex] || next.text,
+          candidates,
+          activeIndex,
+          cacheKey: next.cacheKey || ''
+        }
       }
     }
 
@@ -630,7 +713,17 @@ const aiGhostField = StateField.define({
       })
       if (canShrink && insertedText && value.text.startsWith(insertedText)) {
         const remaining = value.text.slice(insertedText.length)
-        return remaining ? { pos: value.pos + insertedText.length, text: remaining } : null
+        if (!remaining) return null
+        const matchingCands = (value.candidates || [value.text])
+          .filter((c) => c.startsWith(insertedText) && c.length > insertedText.length)
+          .map((c) => c.slice(insertedText.length))
+        return {
+          pos: value.pos + insertedText.length,
+          text: remaining,
+          candidates: matchingCands.length > 0 ? matchingCands : [remaining],
+          activeIndex: 0,
+          cacheKey: value.cacheKey || ''
+        }
       }
       return null
     }
@@ -649,7 +742,11 @@ const aiGhostField = StateField.define({
       if (!v || !v.text) return Decoration.none
       return Decoration.set([
         Decoration.widget({
-          widget: new AiInlineGhostWidget(v.text),
+          widget: new AiInlineGhostWidget(
+            v.text,
+            v.activeIndex || 0,
+            Array.isArray(v.candidates) ? v.candidates.length : 1
+          ),
           side: 1
         }).range(v.pos)
       ])
@@ -668,9 +765,76 @@ function acceptAiInlineGhost(view) {
   return true
 }
 
+function acceptAiInlineWord(view) {
+  if (view.state.readOnly) return false
+  const ghost = view.state.field(aiGhostField, false)
+  if (!ghost || !ghost.text) return false
+  const m = ghost.text.match(/^(?:\r?\n[ \t]*|[ \t]*(?:[A-Za-z0-9_$]+|[^\sA-Za-z0-9_$\n]+))/)
+  const chunk = m ? m[0] : ghost.text.slice(0, 1)
+  if (!chunk) return false
+  const remaining = ghost.text.slice(chunk.length)
+  const matchingCands = (ghost.candidates || [ghost.text])
+    .filter((c) => c.startsWith(chunk) && c.length > chunk.length)
+    .map((c) => c.slice(chunk.length))
+  view.dispatch({
+    changes: { from: ghost.pos, to: ghost.pos, insert: chunk },
+    selection: { anchor: ghost.pos + chunk.length },
+    effects: setAiGhostEffect.of(
+      remaining
+        ? {
+            pos: ghost.pos + chunk.length,
+            text: remaining,
+            candidates: matchingCands.length > 0 ? matchingCands : [remaining],
+            activeIndex: 0,
+            cacheKey: ghost.cacheKey || ''
+          }
+        : null
+    )
+  })
+  return true
+}
+
+function acceptAiInlineLine(view) {
+  if (view.state.readOnly) return false
+  const ghost = view.state.field(aiGhostField, false)
+  if (!ghost || !ghost.text) return false
+  let cutIdx = ghost.text.indexOf('\n')
+  if (cutIdx === 0) {
+    const nextNl = ghost.text.indexOf('\n', 1)
+    cutIdx = nextNl >= 0 ? nextNl : ghost.text.length
+  } else if (cutIdx < 0) {
+    cutIdx = ghost.text.length
+  } else {
+    cutIdx = cutIdx + 1
+  }
+  const chunk = ghost.text.slice(0, cutIdx)
+  if (!chunk) return false
+  const remaining = ghost.text.slice(chunk.length)
+  const matchingCands = (ghost.candidates || [ghost.text])
+    .filter((c) => c.startsWith(chunk) && c.length > chunk.length)
+    .map((c) => c.slice(chunk.length))
+  view.dispatch({
+    changes: { from: ghost.pos, to: ghost.pos, insert: chunk },
+    selection: { anchor: ghost.pos + chunk.length },
+    effects: setAiGhostEffect.of(
+      remaining
+        ? {
+            pos: ghost.pos + chunk.length,
+            text: remaining,
+            candidates: matchingCands.length > 0 ? matchingCands : [remaining],
+            activeIndex: 0,
+            cacheKey: ghost.cacheKey || ''
+          }
+        : null
+    )
+  })
+  return true
+}
+
 function dismissAiInlineGhost(view) {
   const ghost = view.state.field(aiGhostField, false)
   if (!ghost) return false
+  view.dom.dispatchEvent(new CustomEvent('offcode-ai-dismissed', { bubbles: true }))
   view.dispatch({ effects: setAiGhostEffect.of(null) })
   return completionStatus(view.state) !== 'active'
 }
@@ -1162,6 +1326,8 @@ export default function Editor({
   const aiPausedUntilRef = useRef(0)
   const aiPauseClearTimerRef = useRef(null)
   const aiInlineCacheRef = useRef(new Map())
+  const aiInlineLineCacheRef = useRef(new Map())
+  const aiDismissedBeforeRef = useRef(null)
 
   useEffect(() => {
     aiInlineEnabledRef.current = Boolean(editorPrefs.aiInlineSuggestions && !readOnly && !isStopped)
@@ -1388,7 +1554,72 @@ export default function Editor({
     }
     const completionSources = createLanguageCompletionSources(activeExt, getRoomCompletions)
 
-    const runAiInlineSuggest = async (scheduleView, forceManual = false) => {
+    const lookupCachedInline = (fileName, beforeText, lineBeforeCursor) => {
+      const cache = aiInlineCacheRef.current
+      const lineCache = aiInlineLineCacheRef.current
+      const curTail = beforeText.slice(-1500)
+      const cacheKey = `${fileName}\n${curTail}`
+
+      const exact = cache.get(cacheKey)
+      if (Array.isArray(exact) && exact.length > 0) {
+        return { candidates: exact, cacheKey }
+      }
+
+      for (const [k, list] of cache.entries()) {
+        if (!Array.isArray(list) || list.length === 0) continue
+        const sep = k.indexOf('\n')
+        if (sep < 0) continue
+        const cFile = k.slice(0, sep)
+        const cBefore = k.slice(sep + 1)
+        if (cFile === fileName && curTail.startsWith(cBefore)) {
+          const typed = curTail.slice(cBefore.length)
+          if (typed) {
+            const matched = list
+              .filter((v) => v.startsWith(typed) && v.slice(typed.length))
+              .map((v) => v.slice(typed.length))
+            if (matched.length > 0) {
+              return { candidates: matched, cacheKey }
+            }
+          }
+        }
+      }
+
+      if (lineBeforeCursor && lineBeforeCursor.trim().length >= 3) {
+        const lineKey = `${fileName}\nLINE:${lineBeforeCursor}`
+        const lineCands = lineCache.get(lineKey)
+        if (Array.isArray(lineCands) && lineCands.length > 0) {
+          return { candidates: lineCands, cacheKey }
+        }
+      }
+      return null
+    }
+
+    const storeCachedInline = (fileName, beforeText, lineBeforeCursor, completion, append = false) => {
+      if (!completion) return []
+      const cache = aiInlineCacheRef.current
+      const lineCache = aiInlineLineCacheRef.current
+      const cacheKey = `${fileName}\n${beforeText.slice(-1500)}`
+      const existing = append ? (cache.get(cacheKey) || []) : []
+      const nextList = existing.includes(completion)
+        ? existing
+        : [...existing, completion].slice(0, 3)
+
+      if (cache.size >= 80 && !cache.has(cacheKey)) {
+        cache.delete(cache.keys().next().value)
+      }
+      cache.set(cacheKey, nextList)
+
+      if (lineBeforeCursor && lineBeforeCursor.trim().length >= 3) {
+        const lineKey = `${fileName}\nLINE:${lineBeforeCursor}`
+        if (lineCache.size >= 80 && !lineCache.has(lineKey)) {
+          lineCache.delete(lineCache.keys().next().value)
+        }
+        lineCache.set(lineKey, nextList)
+      }
+      return nextList
+    }
+
+    const runAiInlineSuggest = async (scheduleView, forceManual = false, altMode = false) => {
       if (scheduleView.isDestroyed || !aiInlineEnabledRef.current || isOfflineRef.current) return
       if (typeof navigator !== 'undefined' && !navigator.onLine) return
       if (scheduleView.composing) return
@@ -1398,12 +1629,15 @@ export default function Editor({
       if (!sel.empty) return
 
       const lineInfo = state.doc.lineAt(sel.head)
+      const lineBeforeCursor = lineInfo.text.slice(0, sel.head - lineInfo.from)
       const restOfLine = lineInfo.text.slice(sel.head - lineInfo.from)
       // Trigger at end of line, on blank indented lines, or right before auto-closed brackets/quotes
       const atEndOrClosing = /^[\s)\]}"';:,>]*$/.test(restOfLine)
       const onBlankLine = lineInfo.text.trim() === ''
-      if (!atEndOrClosing && !onBlankLine) return
-      if (!forceManual && state.field(aiGhostField, false)) return
+      if (!atEndOrClosing && !onBlankLine && !forceManual) return
+
+      const curGhost = state.field(aiGhostField, false)
+      if (!forceManual && !altMode && curGhost) return
 
       let resolvedKey = (aiKeyRef.current || '').trim()
       if (!resolvedKey) {
@@ -1428,31 +1662,21 @@ export default function Editor({
 
       const fileName = activeFileRef.current || 'untitled'
       const cacheKey = `${fileName}\n${beforeText.slice(-1500)}`
-      const cache = aiInlineCacheRef.current
-      let cachedCompletion = forceManual ? undefined : cache.get(cacheKey)
-      if (cachedCompletion === undefined && !forceManual) {
-        for (const [k, v] of cache.entries()) {
-          if (!v) continue
-          const sep = k.indexOf('\n')
-          if (sep < 0) continue
-          const cFile = k.slice(0, sep)
-          const cBefore = k.slice(sep + 1)
-          const curTail = beforeText.slice(-1500)
-          if (cFile === fileName && curTail.startsWith(cBefore)) {
-            const typed = curTail.slice(cBefore.length)
-            if (typed && v.startsWith(typed) && v.slice(typed.length)) {
-              cachedCompletion = v.slice(typed.length)
-              break
-            }
-          }
-        }
-      }
 
-      if (cachedCompletion) {
-        scheduleView.dispatch({
-          effects: setAiGhostEffect.of({ pos: sel.head, text: cachedCompletion })
-        })
-        return
+      if (!forceManual && !altMode) {
+        const hit = lookupCachedInline(fileName, beforeText, lineBeforeCursor)
+        if (hit) {
+          scheduleView.dispatch({
+            effects: setAiGhostEffect.of({
+              pos: sel.head,
+              text: hit.candidates[0],
+              candidates: hit.candidates,
+              activeIndex: 0,
+              cacheKey: hit.cacheKey
+            })
+          })
+          return
+        }
       }
 
       // Enforce 45 requests/minute client cap
@@ -1468,6 +1692,8 @@ export default function Editor({
       const requestPos = sel.head
       if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('suggesting')
 
+      const excludeSuggestions = altMode && curGhost?.candidates ? curGhost.candidates : []
+
       try {
         const res = await fetchInlineCompletionWithGemini({
           apiKey: resolvedKey,
@@ -1475,7 +1701,9 @@ export default function Editor({
           language: getLanguageName(fileName),
           beforeText,
           afterText,
-          signal: controller.signal
+          signal: controller.signal,
+          excludeSuggestions,
+          temperature: altMode ? 0.5 : 0.15
         })
 
         if (res?.usage && onAiInlineUsageRef.current) {
@@ -1485,25 +1713,37 @@ export default function Editor({
         if (aiInlineAbortRef.current === controller) {
           aiInlineAbortRef.current = null
         }
-        if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
-          onAiInlineStatusRef.current(null)
-        }
 
-        if (controller.signal.aborted || scheduleView.isDestroyed) return
+        if (controller.signal.aborted || scheduleView.isDestroyed) {
+          if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+            onAiInlineStatusRef.current(scheduleView.state.field(aiGhostField, false) ? 'active' : null)
+          }
+          return
+        }
         const curSel = scheduleView.state.selection.main
-        if (!curSel.empty || curSel.head !== requestPos) return
+        if (!curSel.empty || curSel.head !== requestPos) {
+          if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+            onAiInlineStatusRef.current(scheduleView.state.field(aiGhostField, false) ? 'active' : null)
+          }
+          return
+        }
         if (!aiInlineEnabledRef.current || isOfflineRef.current) return
 
         const completion = res?.completion || ''
         if (completion) {
-          if (cache.size >= 80) {
-            const firstKey = cache.keys().next().value
-            cache.delete(firstKey)
-          }
-          cache.set(cacheKey, completion)
+          const nextCands = storeCachedInline(fileName, beforeText, lineBeforeCursor, completion, altMode)
+          const activeIndex = altMode ? Math.max(0, nextCands.length - 1) : 0
           scheduleView.dispatch({
-            effects: setAiGhostEffect.of({ pos: requestPos, text: completion })
+            effects: setAiGhostEffect.of({
+              pos: requestPos,
+              text: nextCands[activeIndex] || completion,
+              candidates: nextCands.length > 0 ? nextCands : [completion],
+              activeIndex,
+              cacheKey
+            })
           })
+        } else if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+          onAiInlineStatusRef.current(scheduleView.state.field(aiGhostField, false) ? 'active' : null)
         }
       } catch (err) {
         if (aiInlineAbortRef.current === controller) {
@@ -1527,11 +1767,37 @@ export default function Editor({
 
     const triggerAiInlineManual = (view) => {
       if (!aiInlineEnabledRef.current || isOfflineRef.current) return false
+      aiDismissedBeforeRef.current = null
       if (aiInlineTimerRef.current) {
         clearTimeout(aiInlineTimerRef.current)
         aiInlineTimerRef.current = null
       }
-      runAiInlineSuggest(view, true)
+      runAiInlineSuggest(view, true, false)
+      return true
+    }
+
+    const cycleAiInlineCandidate = (view, dir) => {
+      const ghost = view.state.field(aiGhostField, false)
+      if (!ghost) return false
+      const cands = Array.isArray(ghost.candidates) && ghost.candidates.length > 0 ? ghost.candidates : [ghost.text]
+      const curIdx = ghost.activeIndex || 0
+
+      if (dir > 0 && curIdx === cands.length - 1 && cands.length < 3) {
+        runAiInlineSuggest(view, true, true)
+        return true
+      }
+
+      if (cands.length <= 1) return true
+      const nextIdx = (curIdx + dir + cands.length) % cands.length
+      view.dispatch({
+        effects: setAiGhostEffect.of({
+          pos: ghost.pos,
+          text: cands[nextIdx],
+          candidates: cands,
+          activeIndex: nextIdx,
+          cacheKey: ghost.cacheKey || ''
+        })
+      })
       return true
     }
 
@@ -1577,7 +1843,13 @@ export default function Editor({
       Prec.highest(
         keymap.of([
           { key: 'Escape', run: dismissAiInlineGhost },
-          { key: 'Alt-\\', run: triggerAiInlineManual }
+          { key: 'Alt-\\', run: triggerAiInlineManual },
+          { key: 'Alt-]', run: (v) => cycleAiInlineCandidate(v, 1) },
+          { key: 'Alt-[', run: (v) => cycleAiInlineCandidate(v, -1) },
+          { key: 'Mod-ArrowRight', run: acceptAiInlineWord },
+          { key: 'Ctrl-ArrowRight', run: acceptAiInlineWord },
+          { key: 'Mod-Shift-ArrowRight', run: acceptAiInlineLine },
+          { key: 'Ctrl-Shift-ArrowRight', run: acceptAiInlineLine }
         ])
       ),
       suggestionsCompartment.of(
@@ -1687,12 +1959,15 @@ export default function Editor({
           }
         }
 
-        // Batch 4: Opt-in AI inline ghost suggestions after 600ms idle typing
-        const isOnlyAiGhostUpdate =
-          !update.docChanged &&
-          !update.selectionSet &&
-          update.transactions.some((tr) => tr.effects.some((ef) => ef.is(setAiGhostEffect)))
-        if (isOnlyAiGhostUpdate) return
+        // Batch 4+: VS Code+ AI inline ghost suggestions with cursor-return recall
+        const hasGhostEffect = update.transactions.some((tr) => tr.effects.some((ef) => ef.is(setAiGhostEffect)))
+        const isOnlyAiGhostUpdate = !update.docChanged && !update.selectionSet && hasGhostEffect
+        if (isOnlyAiGhostUpdate) {
+          if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+            onAiInlineStatusRef.current(update.state.field(aiGhostField, false) ? 'active' : null)
+          }
+          return
+        }
 
         const isRemoteTx = update.transactions.some((tr) => tr.annotation(ySyncAnnotation))
         if (update.docChanged || update.selectionSet) {
@@ -1704,23 +1979,68 @@ export default function Editor({
             aiInlineAbortRef.current.abort()
             aiInlineAbortRef.current = null
             if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
-              onAiInlineStatusRef.current(null)
+              onAiInlineStatusRef.current(update.state.field(aiGhostField, false) ? 'active' : null)
             }
           }
 
+          const activeGhost = update.state.field(aiGhostField, false)
+          if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current && !aiInlineAbortRef.current) {
+            onAiInlineStatusRef.current(activeGhost ? 'active' : null)
+          }
+
           if (
-            update.docChanged &&
             !isRemoteTx &&
             aiInlineEnabledRef.current &&
             !isOfflineRef.current &&
             !update.view.composing &&
-            !update.state.field(aiGhostField, false)
+            !activeGhost
           ) {
-            const scheduleView = update.view
-            aiInlineTimerRef.current = setTimeout(() => {
-              aiInlineTimerRef.current = null
-              runAiInlineSuggest(scheduleView, false)
-            }, 260)
+            const sel = update.state.selection.main
+            if (sel.empty) {
+              const fileName = activeFileRef.current || 'untitled'
+              const beforeText = update.state.sliceDoc(0, sel.head)
+              const lineInfo = update.state.doc.lineAt(sel.head)
+              const lineBeforeCursor = lineInfo.text.slice(0, sel.head - lineInfo.from)
+              const restOfLine = lineInfo.text.slice(sel.head - lineInfo.from)
+              const atEndOrClosing = /^[\s)\]}"';:,>]*$/.test(restOfLine)
+              const onBlankLine = lineInfo.text.trim() === ''
+
+              if (update.docChanged) {
+                aiDismissedBeforeRef.current = null
+              } else if (aiDismissedBeforeRef.current && aiDismissedBeforeRef.current !== beforeText) {
+                // User left the dismissed position; clear dismissal lock when moving elsewhere
+                aiDismissedBeforeRef.current = null
+              }
+
+              const notDismissedHere = aiDismissedBeforeRef.current !== beforeText
+              if (notDismissedHere && (atEndOrClosing || onBlankLine) && beforeText.trim()) {
+                // Instant 0ms recall on BOTH cursor return (selectionSet) and backspace/edit (docChanged)
+                const hit = lookupCachedInline(fileName, beforeText, lineBeforeCursor)
+                if (hit) {
+                  queueMicrotask(() => {
+                    if (update.view.isDestroyed || update.view.state.field(aiGhostField, false)) return
+                    const curSel = update.view.state.selection.main
+                    if (!curSel.empty || curSel.head !== sel.head) return
+                    update.view.dispatch({
+                      effects: setAiGhostEffect.of({
+                        pos: sel.head,
+                        text: hit.candidates[0],
+                        candidates: hit.candidates,
+                        activeIndex: 0,
+                        cacheKey: hit.cacheKey
+                      })
+                    })
+                  })
+                } else if (update.docChanged || (atEndOrClosing && lineBeforeCursor.trim().length >= 3)) {
+                  const scheduleView = update.view
+                  const delayMs = update.docChanged ? 260 : 350
+                  aiInlineTimerRef.current = setTimeout(() => {
+                    aiInlineTimerRef.current = null
+                    runAiInlineSuggest(scheduleView, false, false)
+                  }, delayMs)
+                }
+              }
+            }
           }
         }
       })
@@ -1865,6 +2185,21 @@ export default function Editor({
       }
     }
 
+    const handleAiCycle = (e) => {
+      if (view.isDestroyed) return
+      cycleAiInlineCandidate(view, e?.detail?.dir || 1)
+    }
+    const handleAiDismissed = () => {
+      if (view.isDestroyed) return
+      const sel = view.state.selection.main
+      aiDismissedBeforeRef.current = view.state.sliceDoc(0, sel.head)
+      if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+        onAiInlineStatusRef.current(null)
+      }
+    }
+    view.dom.addEventListener('offcode-ai-cycle', handleAiCycle)
+    view.dom.addEventListener('offcode-ai-dismissed', handleAiDismissed)
+
     scroller.addEventListener('mousemove', handleMouseMove, { passive: true })
     scroller.addEventListener('mouseleave', clearPointer, { passive: true })
     document.addEventListener('visibilitychange', handleVisibilityChange)
@@ -1873,6 +2208,8 @@ export default function Editor({
       try {
         ytext.unobserve(handleCrlfGuard)
       } catch (_) {}
+      view.dom.removeEventListener('offcode-ai-cycle', handleAiCycle)
+      view.dom.removeEventListener('offcode-ai-dismissed', handleAiDismissed)
       clearPointer()
       scroller.removeEventListener('mousemove', handleMouseMove)
       scroller.removeEventListener('mouseleave', clearPointer)

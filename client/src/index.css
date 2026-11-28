@@ -6061,14 +6061,85 @@ button:disabled {
   line-height: 1.35;
 }
 
+.cm-ai-inline-wrap {
+  position: relative;
+  display: inline;
+}
+
 .cm-ai-inline-ghost {
   white-space: pre;
+}
+
+.cm-ai-ghost-toolbar {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-main);
+  z-index: 120;
+  white-space: nowrap;
+}
+
+.cm-ai-inline-wrap:hover .cm-ai-ghost-toolbar,
+.cm-ai-ghost-toolbar:hover {
+  display: inline-flex;
+}
+
+.cm-ai-tb-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 3px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.cm-ai-tb-btn:hover {
+  background-color: var(--bg-hover-row);
+  color: var(--text-bright);
+}
+
+.cm-ai-tb-btn.cm-ai-tb-accept {
+  background-color: var(--accent-subtle);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.cm-ai-tb-btn.cm-ai-tb-accept:hover {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+.cm-ai-tb-count {
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 0 2px;
+  font-variant-numeric: tabular-nums;
 }
 
 .status-ai-chip {
   color: var(--accent-primary);
   font-size: 11px;
   font-weight: 500;
+}
+
+.status-ai-chip.status-ai-hint {
+  color: var(--text-muted);
+  font-weight: 400;
 }
 
 .status-ai-chip.status-ai-paused {

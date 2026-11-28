@@ -543,7 +543,9 @@ export async function fetchInlineCompletionWithGemini({
   language,
   beforeText,
   afterText,
-  signal
+  signal,
+  excludeSuggestions = [],
+  temperature = 0.15
 }) {
   const trimmedKey = (apiKey || '').trim()
   if (!trimmedKey) return { completion: '', usage: null }
@@ -554,15 +556,24 @@ export async function fetchInlineCompletionWithGemini({
   const afterLines = afterStr.split('\n').slice(0, 15).join('\n')
   const langLabel = language || 'Plain Text'
   const currentLineBefore = beforeStr.split('\n').pop() || ''
+  const currentLineAfter = afterStr.split('\n')[0] || ''
+
+  const excludeClause =
+    Array.isArray(excludeSuggestions) && excludeSuggestions.length > 0
+      ? `\n- Provide a DIFFERENT, genuinely distinct alternative completion from:\n${excludeSuggestions
+          .slice(0, 3)
+          .map((s, idx) => `  Option ${idx + 1}: ${JSON.stringify(s)}`)
+          .join('\n')}`
+      : ''
 
   const systemInstruction = `You are a fast VS Code Copilot-style inline code autocomplete engine for ${langLabel}.
-Complete the code directly at <CURSOR> — including partial identifiers, function calls, expressions, single-line statements, or multi-line blocks (if/else, loops, try/catch, functions, classes, HTML tags, CSS rules).
+Complete the code directly at <CURSOR> — including partial identifiers, function calls, strings, expressions, single-line statements, or multi-line blocks (if/else, loops, try/catch, functions, classes, HTML tags, CSS rules).
 Rules:
 - Always provide the single most likely next code completion at <CURSOR> (maximum 8 lines).
 - Output ONLY the exact characters to insert at <CURSOR>.
-- Do NOT repeat characters already before <CURSOR> and do NOT repeat code already after <CURSOR>.
+- Do NOT repeat characters already before <CURSOR> and do NOT repeat closing quotes/brackets/code already after <CURSOR>.
 - Match the surrounding indentation and ${langLabel} syntax cleanly.
-- Never include markdown fences, backticks, or explanations.`
+- Never include markdown fences, backticks, or explanations.${excludeClause}`
 
   const prompt = `File: ${fileName || 'untitled'} (${langLabel})\n${beforeLines}<CURSOR>${afterLines}`
 
@@ -603,6 +614,20 @@ Rules:
       }
     }
 
+    // Strip trailing overlap with auto-closed quotes/brackets/delimiters already after <CURSOR>
+    if (!text.includes('\n') && currentLineAfter) {
+      const afterTrim = currentLineAfter.trimEnd()
+      if (afterTrim && afterTrim.length <= 8) {
+        for (let k = afterTrim.length; k >= 1; k--) {
+          const overlap = afterTrim.slice(0, k)
+          if (text.endsWith(overlap) && text.length > overlap.length) {
+            text = text.slice(0, -overlap.length)
+            break
+          }
+        }
+      }
+    }
+
     const lines = text.split('\n')
     if (lines.length > 8) {
       text = lines.slice(0, 8).join('\n')
@@ -620,7 +645,7 @@ Rules:
         },
         body: JSON.stringify({
           model: GROQ_MODEL,
-          temperature: 0.15,
+          temperature,
           max_tokens: 160,
           messages: [
             { role: 'system', content: systemInstruction },
@@ -653,7 +678,7 @@ Rules:
     for (const modelId of modelsToTry) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`
       const generationConfig = {
-        temperature: 0.15,
+        temperature,
         maxOutputTokens: 160
       }
       if (!modelId.startsWith('gemini-2.5')) {

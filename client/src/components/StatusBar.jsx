@@ -75,6 +75,14 @@ export default function StatusBar({
             <span>AI suggesting...</span>
           </span>
         )}
+        {aiInlineStatus === 'active' && (
+          <span
+            className="status-bar-item status-ai-chip status-ai-hint"
+            title="Tab: Accept full | Ctrl+Right: Accept word | Ctrl+Shift+Right: Accept line | Alt+]: Next option | Esc: Hide"
+          >
+            <span>Tab accept · Ctrl+→ word · Alt+] next</span>
+          </span>
+        )}
         {aiInlineStatus === 'paused' && (
           <span className="status-bar-item status-ai-chip status-ai-paused" title="Rate limited (429) — paused for 30s">
             <span>AI paused</span>
