@@ -1411,7 +1411,10 @@ export default function Editor({
           resolvedKey = (window.localStorage.getItem('offcode-gemini-key') || '').trim()
         } catch (_) {}
       }
-      if (!resolvedKey) return
+      if (!resolvedKey) {
+        if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('no-key')
+        return
+      }
 
       const now = Date.now()
       if (now < aiPausedUntilRef.current) {
@@ -1582,11 +1585,7 @@ export default function Editor({
           ? autocompletion({ activateOnTyping: true })
           : []
       ),
-      inlinePreviewCompartment.of(
-        isEditable && editorPrefs.suggestions !== false && editorPrefs.inlinePreview !== false
-          ? createInlinePreviewExtension()
-          : []
-      ),
+      inlinePreviewCompartment.of([]),
       keymap.of(
         !isEditable
           ? defaultKeymap
@@ -1937,11 +1936,7 @@ export default function Editor({
               ? autocompletion({ activateOnTyping: true })
               : []
           ),
-          inlinePreviewCompartment.reconfigure(
-            !readOnly && !isStopped && editorPrefs.suggestions !== false && editorPrefs.inlinePreview !== false
-              ? createInlinePreviewExtension()
-              : []
-          ),
+          inlinePreviewCompartment.reconfigure([]),
           activeLineCompartment.reconfigure(editorPrefs.highlightActiveLine ? highlightActiveLine() : []),
           whitespaceCompartment.reconfigure(editorPrefs.showWhitespace ? highlightWhitespace() : [])
         ]

@@ -1,6 +1,8 @@
 // AI integration for "Improve with AI", Private AI Chat & Inline Suggestions (supports Google Gemini & Groq)
 export const GEMINI_MODEL = 'gemini-3.5-flash-lite'
 export const GEMINI_INLINE_MODEL = 'gemini-2.5-flash-lite'
+const INLINE_FALLBACK_MODELS = ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
+let preferredInlineModel = GEMINI_INLINE_MODEL
 export const GROQ_MODEL = 'llama-3.3-70b-versatile'
 
 /**
@@ -554,13 +556,13 @@ export async function fetchInlineCompletionWithGemini({
   const currentLineBefore = beforeStr.split('\n').pop() || ''
 
   const systemInstruction = `You are a fast VS Code Copilot-style inline code autocomplete engine for ${langLabel}.
-Complete the code directly at <CURSOR> — including partial tokens, expressions, single-line statements, or multi-line blocks (if/else, loops, try/catch, functions, classes, HTML tags, CSS rules).
+Complete the code directly at <CURSOR> — including partial identifiers, function calls, expressions, single-line statements, or multi-line blocks (if/else, loops, try/catch, functions, classes, HTML tags, CSS rules).
 Rules:
-- Output ONLY the exact characters to insert at <CURSOR> (maximum 8 lines).
+- Always provide the single most likely next code completion at <CURSOR> (maximum 8 lines).
+- Output ONLY the exact characters to insert at <CURSOR>.
 - Do NOT repeat characters already before <CURSOR> and do NOT repeat code already after <CURSOR>.
 - Match the surrounding indentation and ${langLabel} syntax cleanly.
-- Never include markdown fences, backticks, or explanations.
-- Return an empty string if the line/block is already complete.`
+- Never include markdown fences, backticks, or explanations.`
 
   const prompt = `File: ${fileName || 'untitled'} (${langLabel})\n${beforeLines}<CURSOR>${afterLines}`
 
@@ -641,33 +643,61 @@ Rules:
       }
     }
 
-    // gemini-2.5-flash-lite has Thinking OFF by default ($0.10/1M in, $0.40/1M out):
-    // single round-trip with zero thinking-token overhead.
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_INLINE_MODEL}:generateContent`
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': trimmedKey
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.15,
-          maxOutputTokens: 160
-        }
-      }),
-      signal: timeoutController.signal
-    })
+    // Try fastest/cheapest inline model first, with automatic fallback if a key/region rejects a model
+    const modelsToTry = [
+      preferredInlineModel,
+      ...INLINE_FALLBACK_MODELS.filter((m) => m !== preferredInlineModel)
+    ]
 
-    if (res.status === 429) {
-      const err = new Error('Rate limited (429)')
-      err.isRateLimit = true
-      throw err
+    let data = null
+    for (const modelId of modelsToTry) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`
+      const generationConfig = {
+        temperature: 0.15,
+        maxOutputTokens: 160
+      }
+      if (!modelId.startsWith('gemini-2.5')) {
+        generationConfig.thinkingConfig = { thinkingLevel: 'minimal' }
+      }
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': trimmedKey
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig
+        }),
+        signal: timeoutController.signal
+      })
+
+      if (res.status === 429) {
+        const err = new Error('Rate limited (429)')
+        err.isRateLimit = true
+        throw err
+      }
+      if (res.ok) {
+        preferredInlineModel = modelId
+        data = await res.json()
+        break
+      }
+
+      let errMsg = ''
+      try {
+        const errBody = await res.json()
+        errMsg = errBody?.error?.message || ''
+      } catch (_) {}
+      console.warn(`[OffCode Inline AI] ${modelId} HTTP ${res.status}${errMsg ? `: ${errMsg}` : ''}`)
+      if (res.status === 401 || res.status === 403) {
+        const mapped = mapAiHttpError(res.status, errMsg)
+        throw mapped
+      }
     }
-    if (!res.ok) return { completion: '', usage: null }
-    const data = await res.json()
+
+    if (!data) return { completion: '', usage: null }
     const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || ''
     return {
       completion: cleanCompletionText(rawText),

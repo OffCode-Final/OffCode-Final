@@ -80,6 +80,11 @@ export default function StatusBar({
             <span>AI paused</span>
           </span>
         )}
+        {aiInlineStatus === 'no-key' && (
+          <span className="status-bar-item status-ai-chip status-ai-paused" title="Add your Gemini or Groq API key in AI Assistant to enable AI inline suggestions">
+            <span>AI: set key</span>
+          </span>
+        )}
 
         {cursorPos && (
           <span className="status-bar-item" title="Cursor position">
