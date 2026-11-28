@@ -5328,8 +5328,9 @@ button:disabled {
 
 /* Inline Autocomplete Ghost Text */
 .cm-inline-ghost {
-  color: var(--text-muted);
-  opacity: 0.55;
+  color: inherit;
+  opacity: 0.45;
+  font-style: italic;
   pointer-events: none;
   user-select: none;
   white-space: pre;

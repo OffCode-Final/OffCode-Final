@@ -477,13 +477,14 @@ function createHighlightStyle(preset, isDark) {
       return isDark
         ? HighlightStyle.define([
             { tag: t.keyword, color: '#c678dd' },
-            { tag: [t.name, t.deleted, t.character, t.macroName], color: '#e06c75' },
+            { tag: [t.name, t.character, t.macroName], color: '#e9e7e1' },
+            { tag: [t.deleted, t.propertyName], color: '#e06c75' },
             { tag: [t.function(t.variableName), t.labelName], color: '#61afef' },
             { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: '#d19a66' },
             { tag: [t.definition(t.name), t.separator], color: '#abb2bf' },
             { tag: [t.typeName, t.className, t.number, t.changed, t.annotation, t.modifier, t.self, t.namespace], color: '#e5c07b' },
             { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp, t.link, t.special(t.string)], color: '#56b6c2' },
-            { tag: [t.meta, t.comment], color: 'var(--text-faint, #5c6572)', fontStyle: 'italic' },
+            { tag: [t.meta, t.comment], color: '#7c8596', fontStyle: 'italic' },
             { tag: t.strong, fontWeight: 'bold' },
             { tag: t.emphasis, fontStyle: 'italic' },
             { tag: t.link, textDecoration: 'underline' },
@@ -494,19 +495,20 @@ function createHighlightStyle(preset, isDark) {
           ])
         : HighlightStyle.define([
             { tag: t.keyword, color: '#cf222e' },
-            { tag: [t.name, t.deleted, t.character, t.macroName], color: '#24292f' },
-            { tag: [t.function(t.variableName), t.labelName], color: '#8250df' },
+            { tag: [t.name, t.character, t.macroName], color: '#15171c' },
+            { tag: [t.deleted, t.propertyName], color: '#cf222e' },
+            { tag: [t.function(t.variableName), t.labelName], color: '#6f42c1' },
             { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: '#0550ae' },
             { tag: [t.definition(t.name), t.separator], color: '#24292f' },
             { tag: [t.typeName, t.className, t.number, t.changed, t.annotation, t.modifier, t.self, t.namespace], color: '#953800' },
-            { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp, t.link, t.special(t.string)], color: '#0a3069' },
-            { tag: [t.meta, t.comment], color: 'var(--text-muted, #6e7781)', fontStyle: 'italic' },
+            { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp, t.link, t.special(t.string)], color: '#0550ae' },
+            { tag: [t.meta, t.comment], color: '#68707c', fontStyle: 'italic' },
             { tag: t.strong, fontWeight: 'bold' },
             { tag: t.emphasis, fontStyle: 'italic' },
             { tag: t.link, textDecoration: 'underline' },
             { tag: t.heading, fontWeight: 'bold', color: '#0550ae' },
             { tag: [t.atom, t.bool, t.special(t.variableName)], color: '#0550ae' },
-            { tag: [t.processingInstruction, t.string, t.inserted], color: '#0a3069' },
+            { tag: [t.processingInstruction, t.string, t.inserted], color: '#116329' },
             { tag: t.invalid, color: '#cf222e' }
           ])
   }
@@ -515,25 +517,25 @@ function createHighlightStyle(preset, isDark) {
 function getThemeColors(preset, isDark) {
   switch (preset) {
     case 'Dracula':
-      return { bg: '#282a36', fg: '#f8f8f2', gutterBg: '#21222c', activeLine: 'rgba(255, 255, 255, 0.05)', selection: 'rgba(68, 71, 90, 0.6)' }
+      return { isDark: true, bg: '#282a36', fg: '#f8f8f2', gutterBg: '#21222c', gutterFg: '#6272a4', activeGutterFg: '#f8f8f2', activeLine: 'rgba(255, 255, 255, 0.05)', selection: 'rgba(68, 71, 90, 0.6)' }
     case 'One Dark':
-      return { bg: '#282c34', fg: '#abb2bf', gutterBg: '#21252b', activeLine: '#2c313a', selection: '#3e4451' }
+      return { isDark: true, bg: '#282c34', fg: '#abb2bf', gutterBg: '#21252b', gutterFg: '#636d83', activeGutterFg: '#abb2bf', activeLine: '#2c313a', selection: '#3e4451' }
     case 'Nord':
-      return { bg: '#2e3440', fg: '#d8dee9', gutterBg: '#242933', activeLine: '#3b4252', selection: '#434c5e' }
+      return { isDark: true, bg: '#2e3440', fg: '#d8dee9', gutterBg: '#242933', gutterFg: '#616e88', activeGutterFg: '#d8dee9', activeLine: '#3b4252', selection: '#434c5e' }
     case 'Tokyo Night':
-      return { bg: '#1a1b26', fg: '#c0caf5', gutterBg: '#16161e', activeLine: '#292e42', selection: '#33467c' }
+      return { isDark: true, bg: '#1a1b26', fg: '#c0caf5', gutterBg: '#16161e', gutterFg: '#565f89', activeGutterFg: '#c0caf5', activeLine: '#292e42', selection: '#33467c' }
     case 'Solarized Light':
-      return { bg: '#fdf6e3', fg: '#657b83', gutterBg: '#eee8d5', activeLine: '#eee8d5', selection: '#d3368222' }
+      return { isDark: false, bg: '#fdf6e3', fg: '#657b83', gutterBg: '#eee8d5', gutterFg: '#93a1a1', activeGutterFg: '#586e75', activeLine: '#eee8d5', selection: '#d3368222' }
     case 'Solarized Dark':
-      return { bg: '#002b36', fg: '#839496', gutterBg: '#073642', activeLine: '#073642', selection: '#2aa19822' }
+      return { isDark: true, bg: '#002b36', fg: '#839496', gutterBg: '#073642', gutterFg: '#586e75', activeGutterFg: '#93a1a1', activeLine: '#073642', selection: '#2aa19822' }
     case 'GitHub Light':
-      return { bg: '#ffffff', fg: '#24292f', gutterBg: '#f6f8fa', activeLine: '#f6f8fa', selection: '#b3d7ff' }
+      return { isDark: false, bg: '#ffffff', fg: '#24292f', gutterBg: '#f6f8fa', gutterFg: '#6e7781', activeGutterFg: '#24292f', activeLine: '#f6f8fa', selection: '#b3d7ff' }
     case 'GitHub Dark':
-      return { bg: '#0d1117', fg: '#c9d1d9', gutterBg: '#010409', activeLine: '#161b22', selection: '#1f6feb44' }
+      return { isDark: true, bg: '#0d1117', fg: '#c9d1d9', gutterBg: '#010409', gutterFg: '#6e7681', activeGutterFg: '#c9d1d9', activeLine: '#161b22', selection: '#1f6feb44' }
     case 'Gruvbox Dark':
-      return { bg: '#282828', fg: '#ebdbb2', gutterBg: '#1d2021', activeLine: '#3c3836', selection: '#504945' }
+      return { isDark: true, bg: '#282828', fg: '#ebdbb2', gutterBg: '#1d2021', gutterFg: '#7c6f64', activeGutterFg: '#ebdbb2', activeLine: '#3c3836', selection: '#504945' }
     case 'Monokai':
-      return { bg: '#272822', fg: '#f8f8f2', gutterBg: '#1e1f1c', activeLine: '#3e3d32', selection: '#49483e' }
+      return { isDark: true, bg: '#272822', fg: '#f8f8f2', gutterBg: '#1e1f1c', gutterFg: '#75715e', activeGutterFg: '#f8f8f2', activeLine: '#3e3d32', selection: '#49483e' }
     case 'OffCode':
     default:
       return null
@@ -655,7 +657,6 @@ const aiGhostField = StateField.define({
 })
 
 function acceptAiInlineGhost(view) {
-  if (completionStatus(view.state) === 'active') return false
   if (view.state.readOnly) return false
   const ghost = view.state.field(aiGhostField, false)
   if (!ghost || !ghost.text) return false
@@ -763,6 +764,7 @@ function computeInlineGhostDecorations(view) {
   const { state } = view
   if (view.composing) return Decoration.none
   if (!state.selection.main.empty) return Decoration.none
+  if (state.field(aiGhostField, false)) return Decoration.none
   if (completionStatus(state) !== 'active') return Decoration.none
 
   const sel = selectedCompletion(state)
@@ -1045,13 +1047,13 @@ function getEditorTheme(theme, prefs = DEFAULT_PREFS, currentUserColor = '#2563e
     '.cm-gutters': {
       fontFamily: 'var(--editor-font)',
       backgroundColor: customColors ? customColors.gutterBg : 'var(--editor-gutter-bg)',
-      color: 'var(--editor-gutter-color)',
+      color: customColors ? customColors.gutterFg : 'var(--editor-gutter-color)',
       borderRight: '1px solid var(--border-color)',
       fontVariantNumeric: 'tabular-nums'
     },
     '.cm-activeLineGutter': {
       backgroundColor: customColors ? customColors.activeLine : 'var(--editor-active-line)',
-      color: 'var(--text-main)'
+      color: customColors ? customColors.activeGutterFg : 'var(--text-main)'
     },
     '&.cm-focused .cm-matchingBracket, &.cm-focused .cm-nonmatchingBracket': {
       backgroundColor: isDark ? 'rgba(91, 147, 247, 0.2)' : 'rgba(37, 99, 235, 0.15)',
@@ -1070,7 +1072,7 @@ function getEditorTheme(theme, prefs = DEFAULT_PREFS, currentUserColor = '#2563e
     }
   }
 
-  return EditorView.theme(baseTheme, { dark: customColors ? true : isDark })
+  return EditorView.theme(baseTheme, { dark: customColors ? customColors.isDark : isDark })
 }
 
 function normalizeYTextLineEndings(ytext) {
@@ -1386,6 +1388,150 @@ export default function Editor({
     }
     const completionSources = createLanguageCompletionSources(activeExt, getRoomCompletions)
 
+    const runAiInlineSuggest = async (scheduleView, forceManual = false) => {
+      if (scheduleView.isDestroyed || !aiInlineEnabledRef.current || isOfflineRef.current) return
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return
+      if (scheduleView.composing) return
+
+      const state = scheduleView.state
+      const sel = state.selection.main
+      if (!sel.empty) return
+
+      const lineInfo = state.doc.lineAt(sel.head)
+      const restOfLine = lineInfo.text.slice(sel.head - lineInfo.from)
+      // Trigger at end of line, on blank indented lines, or right before auto-closed brackets/quotes
+      const atEndOrClosing = /^[\s)\]}"';:,>]*$/.test(restOfLine)
+      const onBlankLine = lineInfo.text.trim() === ''
+      if (!atEndOrClosing && !onBlankLine) return
+      if (!forceManual && state.field(aiGhostField, false)) return
+
+      let resolvedKey = (aiKeyRef.current || '').trim()
+      if (!resolvedKey) {
+        try {
+          resolvedKey = (window.localStorage.getItem('offcode-gemini-key') || '').trim()
+        } catch (_) {}
+      }
+      if (!resolvedKey) return
+
+      const now = Date.now()
+      if (now < aiPausedUntilRef.current) {
+        if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('paused')
+        return
+      }
+
+      const beforeText = state.sliceDoc(0, sel.head)
+      const afterText = state.sliceDoc(sel.head, Math.min(state.doc.length, sel.head + 2000))
+      if (!beforeText.trim() && !forceManual) return
+
+      const fileName = activeFileRef.current || 'untitled'
+      const cacheKey = `${fileName}\n${beforeText.slice(-1500)}`
+      const cache = aiInlineCacheRef.current
+      let cachedCompletion = forceManual ? undefined : cache.get(cacheKey)
+      if (cachedCompletion === undefined && !forceManual) {
+        for (const [k, v] of cache.entries()) {
+          if (!v) continue
+          const sep = k.indexOf('\n')
+          if (sep < 0) continue
+          const cFile = k.slice(0, sep)
+          const cBefore = k.slice(sep + 1)
+          const curTail = beforeText.slice(-1500)
+          if (cFile === fileName && curTail.startsWith(cBefore)) {
+            const typed = curTail.slice(cBefore.length)
+            if (typed && v.startsWith(typed) && v.slice(typed.length)) {
+              cachedCompletion = v.slice(typed.length)
+              break
+            }
+          }
+        }
+      }
+
+      if (cachedCompletion) {
+        scheduleView.dispatch({
+          effects: setAiGhostEffect.of({ pos: sel.head, text: cachedCompletion })
+        })
+        return
+      }
+
+      // Enforce 45 requests/minute client cap
+      aiRateWindowRef.current = aiRateWindowRef.current.filter((t) => t > now - 60000)
+      if (aiRateWindowRef.current.length >= 45) return
+      aiRateWindowRef.current.push(now)
+
+      if (aiInlineAbortRef.current) {
+        aiInlineAbortRef.current.abort()
+      }
+      const controller = new AbortController()
+      aiInlineAbortRef.current = controller
+      const requestPos = sel.head
+      if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('suggesting')
+
+      try {
+        const res = await fetchInlineCompletionWithGemini({
+          apiKey: resolvedKey,
+          fileName,
+          language: getLanguageName(fileName),
+          beforeText,
+          afterText,
+          signal: controller.signal
+        })
+
+        if (res?.usage && onAiInlineUsageRef.current) {
+          onAiInlineUsageRef.current(res.usage)
+        }
+
+        if (aiInlineAbortRef.current === controller) {
+          aiInlineAbortRef.current = null
+        }
+        if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+          onAiInlineStatusRef.current(null)
+        }
+
+        if (controller.signal.aborted || scheduleView.isDestroyed) return
+        const curSel = scheduleView.state.selection.main
+        if (!curSel.empty || curSel.head !== requestPos) return
+        if (!aiInlineEnabledRef.current || isOfflineRef.current) return
+
+        const completion = res?.completion || ''
+        if (completion) {
+          if (cache.size >= 80) {
+            const firstKey = cache.keys().next().value
+            cache.delete(firstKey)
+          }
+          cache.set(cacheKey, completion)
+          scheduleView.dispatch({
+            effects: setAiGhostEffect.of({ pos: requestPos, text: completion })
+          })
+        }
+      } catch (err) {
+        if (aiInlineAbortRef.current === controller) {
+          aiInlineAbortRef.current = null
+        }
+        if (err?.isRateLimit) {
+          aiPausedUntilRef.current = Date.now() + 30000
+          if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('paused')
+          if (aiPauseClearTimerRef.current) clearTimeout(aiPauseClearTimerRef.current)
+          aiPauseClearTimerRef.current = setTimeout(() => {
+            aiPauseClearTimerRef.current = null
+            if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+              onAiInlineStatusRef.current(null)
+            }
+          }, 30100)
+        } else if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
+          onAiInlineStatusRef.current(null)
+        }
+      }
+    }
+
+    const triggerAiInlineManual = (view) => {
+      if (!aiInlineEnabledRef.current || isOfflineRef.current) return false
+      if (aiInlineTimerRef.current) {
+        clearTimeout(aiInlineTimerRef.current)
+        aiInlineTimerRef.current = null
+      }
+      runAiInlineSuggest(view, true)
+      return true
+    }
+
     // Extensions list
     const extensions = [
       lineNumbersCompartment.of(
@@ -1425,7 +1571,12 @@ export default function Editor({
       EditorView.editable.of(isEditable),
       EditorView.contentAttributes.of({ tabindex: '0' }),
       aiGhostField,
-      Prec.highest(keymap.of([{ key: 'Escape', run: dismissAiInlineGhost }])),
+      Prec.highest(
+        keymap.of([
+          { key: 'Escape', run: dismissAiInlineGhost },
+          { key: 'Alt-\\', run: triggerAiInlineManual }
+        ])
+      ),
       suggestionsCompartment.of(
         isEditable && editorPrefs.suggestions !== false
           ? autocompletion({ activateOnTyping: true })
@@ -1440,8 +1591,8 @@ export default function Editor({
         !isEditable
           ? defaultKeymap
           : [
-              { key: 'Tab', run: acceptCompletion },
               { key: 'Tab', run: acceptAiInlineGhost },
+              { key: 'Tab', run: acceptCompletion },
               indentWithTab,
               ...closeBracketsKeymap,
               ...yUndoManagerKeymap,
@@ -1567,140 +1718,10 @@ export default function Editor({
             !update.state.field(aiGhostField, false)
           ) {
             const scheduleView = update.view
-            aiInlineTimerRef.current = setTimeout(async () => {
+            aiInlineTimerRef.current = setTimeout(() => {
               aiInlineTimerRef.current = null
-              if (scheduleView.isDestroyed || !aiInlineEnabledRef.current || isOfflineRef.current) return
-              if (typeof navigator !== 'undefined' && !navigator.onLine) return
-              if (scheduleView.composing) return
-
-              const state = scheduleView.state
-              const sel = state.selection.main
-              if (!sel.empty) return
-              if (completionStatus(state) === 'active') return
-
-              const lineInfo = state.doc.lineAt(sel.head)
-              const atEndOfLine = sel.head === lineInfo.to
-              const onBlankLine = lineInfo.text.trim() === ''
-              if (!atEndOfLine && !onBlankLine) return
-              if (state.field(aiGhostField, false)) return
-
-              let resolvedKey = (aiKeyRef.current || '').trim()
-              if (!resolvedKey) {
-                try {
-                  resolvedKey = (window.localStorage.getItem('offcode-gemini-key') || '').trim()
-                } catch (_) {}
-              }
-              if (!resolvedKey) return
-
-              const now = Date.now()
-              if (now < aiPausedUntilRef.current) {
-                if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('paused')
-                return
-              }
-
-              const beforeText = state.sliceDoc(0, sel.head)
-              const afterText = state.sliceDoc(sel.head, Math.min(state.doc.length, sel.head + 2000))
-              if (!beforeText.trim()) return
-
-              const fileName = activeFileRef.current || 'untitled'
-              const cacheKey = `${fileName}\n${beforeText.slice(-1500)}`
-              const cache = aiInlineCacheRef.current
-              let cachedCompletion = cache.get(cacheKey)
-              if (cachedCompletion === undefined) {
-                for (const [k, v] of cache.entries()) {
-                  if (!v) continue
-                  const sep = k.indexOf('\n')
-                  if (sep < 0) continue
-                  const cFile = k.slice(0, sep)
-                  const cBefore = k.slice(sep + 1)
-                  const curTail = beforeText.slice(-1500)
-                  if (cFile === fileName && curTail.startsWith(cBefore)) {
-                    const typed = curTail.slice(cBefore.length)
-                    if (typed && v.startsWith(typed) && v.slice(typed.length)) {
-                      cachedCompletion = v.slice(typed.length)
-                      break
-                    }
-                  }
-                }
-              }
-
-              if (cachedCompletion !== undefined) {
-                if (cachedCompletion) {
-                  scheduleView.dispatch({
-                    effects: setAiGhostEffect.of({ pos: sel.head, text: cachedCompletion })
-                  })
-                }
-                return
-              }
-
-              // Enforce 20 requests/minute client cap
-              aiRateWindowRef.current = aiRateWindowRef.current.filter((t) => t > now - 60000)
-              if (aiRateWindowRef.current.length >= 20) return
-              aiRateWindowRef.current.push(now)
-
-              const controller = new AbortController()
-              aiInlineAbortRef.current = controller
-              const requestPos = sel.head
-              if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('suggesting')
-
-              try {
-                const res = await fetchInlineCompletionWithGemini({
-                  apiKey: resolvedKey,
-                  fileName,
-                  language: getLanguageName(fileName),
-                  beforeText,
-                  afterText,
-                  signal: controller.signal
-                })
-
-                if (res?.usage && onAiInlineUsageRef.current) {
-                  onAiInlineUsageRef.current(res.usage)
-                }
-
-                if (aiInlineAbortRef.current === controller) {
-                  aiInlineAbortRef.current = null
-                }
-                if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
-                  onAiInlineStatusRef.current(null)
-                }
-
-                if (controller.signal.aborted || scheduleView.isDestroyed) return
-                const curSel = scheduleView.state.selection.main
-                if (!curSel.empty || curSel.head !== requestPos) return
-                if (completionStatus(scheduleView.state) === 'active') return
-                if (!aiInlineEnabledRef.current || isOfflineRef.current) return
-
-                const completion = res?.completion || ''
-                if (cache.size >= 60) {
-                  const firstKey = cache.keys().next().value
-                  cache.delete(firstKey)
-                }
-                cache.set(cacheKey, completion)
-
-                if (completion) {
-                  scheduleView.dispatch({
-                    effects: setAiGhostEffect.of({ pos: requestPos, text: completion })
-                  })
-                }
-              } catch (err) {
-                if (aiInlineAbortRef.current === controller) {
-                  aiInlineAbortRef.current = null
-                }
-                if (err?.isRateLimit) {
-                  aiPausedUntilRef.current = Date.now() + 30000
-                  if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('paused')
-                  if (aiPauseClearTimerRef.current) clearTimeout(aiPauseClearTimerRef.current)
-                  aiPauseClearTimerRef.current = setTimeout(() => {
-                    aiPauseClearTimerRef.current = null
-                    if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
-                      onAiInlineStatusRef.current(null)
-                    }
-                  }, 30100)
-                } else if (onAiInlineStatusRef.current && Date.now() >= aiPausedUntilRef.current) {
-                  onAiInlineStatusRef.current(null)
-                }
-              }
-            }, 600)
+              runAiInlineSuggest(scheduleView, false)
+            }, 260)
           }
         }
       })

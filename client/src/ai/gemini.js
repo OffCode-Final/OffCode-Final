@@ -1,5 +1,6 @@
-// AI integration for "Improve with AI" (supports Google Gemini & Groq)
+// AI integration for "Improve with AI", Private AI Chat & Inline Suggestions (supports Google Gemini & Groq)
 export const GEMINI_MODEL = 'gemini-3.5-flash-lite'
+export const GEMINI_INLINE_MODEL = 'gemini-2.5-flash-lite'
 export const GROQ_MODEL = 'llama-3.3-70b-versatile'
 
 /**
@@ -530,7 +531,8 @@ export async function streamChatWithGemini({
 }
 
 /**
- * Requests a short inline completion around the caret for Batch 4 AI ghost text.
+ * Requests a short inline completion around the caret using Gemini 2.5 Flash-Lite
+ * (cheapest & fastest non-thinking model) or Groq.
  * Returns { completion: string, usage } or throws (with err.isRateLimit = true on 429).
  */
 export async function fetchInlineCompletionWithGemini({
@@ -544,15 +546,27 @@ export async function fetchInlineCompletionWithGemini({
   const trimmedKey = (apiKey || '').trim()
   if (!trimmedKey) return { completion: '', usage: null }
 
-  const beforeLines = String(beforeText || '').split('\n').slice(-80).join('\n')
-  const afterLines = String(afterText || '').split('\n').slice(0, 20).join('\n')
+  const beforeStr = String(beforeText || '')
+  const afterStr = String(afterText || '')
+  const beforeLines = beforeStr.split('\n').slice(-60).join('\n')
+  const afterLines = afterStr.split('\n').slice(0, 15).join('\n')
   const langLabel = language || 'Plain Text'
+  const currentLineBefore = beforeStr.split('\n').pop() || ''
 
-  const prompt = `File: ${fileName || 'untitled'}\nLanguage: ${langLabel}\nReturn ONLY the code text to insert at <CURSOR> (at most 8 lines), with no markdown fences and no explanation. If nothing helpful, return an empty string.\n\n${beforeLines}<CURSOR>${afterLines}`
+  const systemInstruction = `You are a fast VS Code Copilot-style inline code autocomplete engine for ${langLabel}.
+Complete the code directly at <CURSOR> — including partial tokens, expressions, single-line statements, or multi-line blocks (if/else, loops, try/catch, functions, classes, HTML tags, CSS rules).
+Rules:
+- Output ONLY the exact characters to insert at <CURSOR> (maximum 8 lines).
+- Do NOT repeat characters already before <CURSOR> and do NOT repeat code already after <CURSOR>.
+- Match the surrounding indentation and ${langLabel} syntax cleanly.
+- Never include markdown fences, backticks, or explanations.
+- Return an empty string if the line/block is already complete.`
+
+  const prompt = `File: ${fileName || 'untitled'} (${langLabel})\n${beforeLines}<CURSOR>${afterLines}`
 
   const isGroq = trimmedKey.startsWith('gsk_')
   const timeoutController = new AbortController()
-  const timer = setTimeout(() => timeoutController.abort(), 10000)
+  const timer = setTimeout(() => timeoutController.abort(), 8000)
   const onAbort = () => timeoutController.abort()
   if (signal) {
     if (signal.aborted) timeoutController.abort()
@@ -562,6 +576,31 @@ export async function fetchInlineCompletionWithGemini({
   const cleanCompletionText = (raw) => {
     let text = String(raw || '').replace(/\r\n?/g, '\n')
     text = text.replace(/^```[A-Za-z0-9_+-]*\n?/, '').replace(/\n?```\s*$/, '')
+    if (!text) return ''
+
+    // Strip leading overlap if model echoed the current line or partial token before <CURSOR>
+    if (currentLineBefore) {
+      if (text.startsWith(currentLineBefore)) {
+        text = text.slice(currentLineBefore.length)
+      } else {
+        const trimmedLine = currentLineBefore.trimStart()
+        if (trimmedLine && text.startsWith(trimmedLine)) {
+          text = text.slice(trimmedLine.length)
+        } else {
+          const tokenMatch = currentLineBefore.match(/([A-Za-z0-9_$.:]+)$/)
+          const tailToken = tokenMatch ? tokenMatch[1] : ''
+          if (tailToken.length >= 2) {
+            for (let overlap = Math.min(tailToken.length, text.length); overlap >= 2; overlap--) {
+              if (text.startsWith(tailToken.slice(-overlap))) {
+                text = text.slice(overlap)
+                break
+              }
+            }
+          }
+        }
+      }
+    }
+
     const lines = text.split('\n')
     if (lines.length > 8) {
       text = lines.slice(0, 8).join('\n')
@@ -579,10 +618,10 @@ export async function fetchInlineCompletionWithGemini({
         },
         body: JSON.stringify({
           model: GROQ_MODEL,
-          temperature: 0.2,
-          max_tokens: 128,
+          temperature: 0.15,
+          max_tokens: 160,
           messages: [
-            { role: 'system', content: 'You are an inline code autocomplete engine. Output only exact completion text, no markdown.' },
+            { role: 'system', content: systemInstruction },
             { role: 'user', content: prompt }
           ]
         }),
@@ -602,34 +641,26 @@ export async function fetchInlineCompletionWithGemini({
       }
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
-    const callGemini = async (includeThinking) => {
-      const generationConfig = {
-        temperature: 0.2,
-        maxOutputTokens: 128
-      }
-      if (includeThinking) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 }
-      }
-      return fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': trimmedKey
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig
-        }),
-        signal: timeoutController.signal
-      })
-    }
+    // gemini-2.5-flash-lite has Thinking OFF by default ($0.10/1M in, $0.40/1M out):
+    // single round-trip with zero thinking-token overhead.
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_INLINE_MODEL}:generateContent`
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': trimmedKey
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.15,
+          maxOutputTokens: 160
+        }
+      }),
+      signal: timeoutController.signal
+    })
 
-    let res = await callGemini(true)
-    if (res.status === 400) {
-      // Retry without thinkingConfig if model/API rejects the field
-      res = await callGemini(false)
-    }
     if (res.status === 429) {
       const err = new Error('Rate limited (429)')
       err.isRateLimit = true
