@@ -1,8 +1,15 @@
 // AI integration for "Improve with AI", Private AI Chat & Inline Suggestions (supports Google Gemini & Groq)
 export const GEMINI_MODEL = 'gemini-3.5-flash-lite'
-export const GEMINI_INLINE_MODEL = 'gemini-2.5-flash-lite'
-const INLINE_FALLBACK_MODELS = ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
-let preferredInlineModel = GEMINI_INLINE_MODEL
+export const GEMINI_INLINE_MODEL = 'gemini-3.1-flash-lite'
+const INLINE_FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+const INLINE_MODEL_STORAGE_KEY = 'offcode-gemini-inline-model'
+let preferredInlineModel = (() => {
+  try {
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem(INLINE_MODEL_STORAGE_KEY) : null
+    if (saved && INLINE_FALLBACK_MODELS.includes(saved)) return saved
+  } catch (_) {}
+  return GEMINI_INLINE_MODEL
+})()
 export const GROQ_MODEL = 'llama-3.3-70b-versatile'
 
 /**
@@ -533,8 +540,8 @@ export async function streamChatWithGemini({
 }
 
 /**
- * Requests a short inline completion around the caret using Gemini 2.5 Flash-Lite
- * (cheapest & fastest non-thinking model) or Groq.
+ * Streams or fetches a short inline completion around the caret using Gemini 3.1 Flash-Lite
+ * (fastest/cheapest GA Gemini 3 model, minimal thinking) with automatic fallback & SSE streaming.
  * Returns { completion: string, usage } or throws (with err.isRateLimit = true on 429).
  */
 export async function fetchInlineCompletionWithGemini({
@@ -544,6 +551,7 @@ export async function fetchInlineCompletionWithGemini({
   beforeText,
   afterText,
   signal,
+  onPartial = null,
   excludeSuggestions = [],
   temperature = 0.15
 }) {
@@ -552,41 +560,32 @@ export async function fetchInlineCompletionWithGemini({
 
   const beforeStr = String(beforeText || '')
   const afterStr = String(afterText || '')
-  const beforeLines = beforeStr.split('\n').slice(-60).join('\n')
-  const afterLines = afterStr.split('\n').slice(0, 15).join('\n')
+  const beforeLines = beforeStr.split('\n').slice(-40).join('\n')
+  const afterLines = afterStr.split('\n').slice(0, 12).join('\n')
   const langLabel = language || 'Plain Text'
   const currentLineBefore = beforeStr.split('\n').pop() || ''
   const currentLineAfter = afterStr.split('\n')[0] || ''
 
   const excludeClause =
     Array.isArray(excludeSuggestions) && excludeSuggestions.length > 0
-      ? `\n- Provide a DIFFERENT, genuinely distinct alternative completion from:\n${excludeSuggestions
+      ? `\n- Provide a DIFFERENT alternative completion from: ${excludeSuggestions
           .slice(0, 3)
-          .map((s, idx) => `  Option ${idx + 1}: ${JSON.stringify(s)}`)
-          .join('\n')}`
+          .map((s) => JSON.stringify(s))
+          .join(', ')}`
       : ''
 
-  const systemInstruction = `You are a fast VS Code Copilot-style inline code autocomplete engine for ${langLabel}.
-Complete the code directly at <CURSOR> — including partial identifiers, function calls, strings, expressions, single-line statements, or multi-line blocks (if/else, loops, try/catch, functions, classes, HTML tags, CSS rules).
+  const systemInstruction = `You are a fast VS Code Copilot Fill-In-Middle engine for ${langLabel}.
+Complete ONLY what naturally belongs at <CURSOR> in ${fileName || 'untitled'}.
 Rules:
-- Always provide the single most likely next code completion at <CURSOR> (maximum 8 lines).
-- Output ONLY the exact characters to insert at <CURSOR>.
-- Do NOT repeat characters already before <CURSOR> and do NOT repeat closing quotes/brackets/code already after <CURSOR>.
-- Match the surrounding indentation and ${langLabel} syntax cleanly.
-- Never include markdown fences, backticks, or explanations.${excludeClause}`
+- Output ONLY the raw text to insert at <CURSOR> (1 to 6 lines max), never markdown fences or explanations.
+- Detect patterns & context carefully (e.g., if previous lines are "a=10\\nb=20" and current line is "c=", output "30"; if "def add(a, b):\\n    ", output "return a + b").
+- NEVER append spurious extra arguments or commas onto an already finished call like int("hello")<CURSOR> or print("hi")<CURSOR> — if the current line is complete, either suggest the next logical line starting with "\\n" (if clearly helpful) or return empty string.
+- Do NOT repeat characters already before <CURSOR> or closing quotes/brackets already after <CURSOR>.${excludeClause}`
 
-  const prompt = `File: ${fileName || 'untitled'} (${langLabel})\n${beforeLines}<CURSOR>${afterLines}`
+  const prompt = `<CODE_BEFORE>\n${beforeLines}<CURSOR>${afterLines}\n<CODE_AFTER>`
 
   const isGroq = trimmedKey.startsWith('gsk_')
-  const timeoutController = new AbortController()
-  const timer = setTimeout(() => timeoutController.abort(), 8000)
-  const onAbort = () => timeoutController.abort()
-  if (signal) {
-    if (signal.aborted) timeoutController.abort()
-    else signal.addEventListener('abort', onAbort, { once: true })
-  }
-
-  const cleanCompletionText = (raw) => {
+  const cleanCompletionText = (raw, isPartial = false) => {
     let text = String(raw || '').replace(/\r\n?/g, '\n')
     text = text.replace(/^```[A-Za-z0-9_+-]*\n?/, '').replace(/\n?```\s*$/, '')
     if (!text) return ''
@@ -615,7 +614,7 @@ Rules:
     }
 
     // Strip trailing overlap with auto-closed quotes/brackets/delimiters already after <CURSOR>
-    if (!text.includes('\n') && currentLineAfter) {
+    if (!isPartial && !text.includes('\n') && currentLineAfter) {
       const afterTrim = currentLineAfter.trimEnd()
       if (afterTrim && afterTrim.length <= 8) {
         for (let k = afterTrim.length; k >= 1; k--) {
@@ -628,15 +627,28 @@ Rules:
       }
     }
 
+    // Never suggest appending `, ...` immediately after a closed function call like `int("hello")|`
+    if (/\)\s*$/.test(currentLineBefore) && /^\s*,/.test(text)) {
+      return ''
+    }
+
     const lines = text.split('\n')
-    if (lines.length > 8) {
-      text = lines.slice(0, 8).join('\n')
+    if (lines.length > 6) {
+      text = lines.slice(0, 6).join('\n')
     }
     return text.trim() ? text : ''
   }
 
-  try {
-    if (isGroq) {
+  const onAbortOuter = signal
+  if (isGroq) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5000)
+    const forwardAbort = () => controller.abort()
+    if (onAbortOuter) {
+      if (onAbortOuter.aborted) controller.abort()
+      else onAbortOuter.addEventListener('abort', forwardAbort, { once: true })
+    }
+    try {
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -646,13 +658,13 @@ Rules:
         body: JSON.stringify({
           model: GROQ_MODEL,
           temperature,
-          max_tokens: 160,
+          max_tokens: 120,
           messages: [
             { role: 'system', content: systemInstruction },
             { role: 'user', content: prompt }
           ]
         }),
-        signal: timeoutController.signal
+        signal: controller.signal
       })
       if (res.status === 429) {
         const err = new Error('Rate limited (429)')
@@ -663,40 +675,57 @@ Rules:
       const data = await res.json()
       const rawText = data?.choices?.[0]?.message?.content || ''
       return {
-        completion: cleanCompletionText(rawText),
+        completion: cleanCompletionText(rawText, false),
         usage: extractUsageMetadata(data, true, prompt, rawText)
       }
+    } finally {
+      clearTimeout(timer)
+      if (onAbortOuter) onAbortOuter.removeEventListener('abort', forwardAbort)
+    }
+  }
+
+  const modelsToTry = [
+    preferredInlineModel,
+    ...INLINE_FALLBACK_MODELS.filter((m) => m !== preferredInlineModel)
+  ]
+
+  for (const modelId of modelsToTry) {
+    if (onAbortOuter?.aborted) return { completion: '', usage: null }
+
+    const attemptController = new AbortController()
+    const timer = setTimeout(() => attemptController.abort(), 4500)
+    const forwardAbort = () => attemptController.abort()
+    if (onAbortOuter) {
+      onAbortOuter.addEventListener('abort', forwardAbort, { once: true })
     }
 
-    // Try fastest/cheapest inline model first, with automatic fallback if a key/region rejects a model
-    const modelsToTry = [
-      preferredInlineModel,
-      ...INLINE_FALLBACK_MODELS.filter((m) => m !== preferredInlineModel)
-    ]
-
-    let data = null
-    for (const modelId of modelsToTry) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`
+    try {
       const generationConfig = {
-        temperature,
-        maxOutputTokens: 160
+        maxOutputTokens: 96
       }
-      if (!modelId.startsWith('gemini-2.5')) {
+      if (modelId.startsWith('gemini-2.5')) {
+        generationConfig.temperature = temperature
+      } else {
+        // Gemini 3.1 / 3.5+ deprecate temperature and use thinkingLevel: 'minimal' for lowest latency
         generationConfig.thinkingConfig = { thinkingLevel: 'minimal' }
       }
 
-      const res = await fetch(url, {
+      const bodyStr = JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig
+      })
+
+      // Use SSE streaming for sub-second first-token ghost rendering
+      const sseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:streamGenerateContent?alt=sse`
+      const res = await fetch(sseUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': trimmedKey
         },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig
-        }),
-        signal: timeoutController.signal
+        body: bodyStr,
+        signal: attemptController.signal
       })
 
       if (res.status === 429) {
@@ -704,32 +733,88 @@ Rules:
         err.isRateLimit = true
         throw err
       }
-      if (res.ok) {
-        preferredInlineModel = modelId
-        data = await res.json()
-        break
+
+      if (!res.ok) {
+        let errMsg = ''
+        try {
+          const errBody = await res.json()
+          errMsg = errBody?.error?.message || ''
+        } catch (_) {}
+        console.warn(`[OffCode Inline AI] ${modelId} HTTP ${res.status}${errMsg ? `: ${errMsg}` : ''}`)
+        if (res.status === 401 || res.status === 403) {
+          throw mapAiHttpError(res.status, errMsg)
+        }
+        continue
       }
 
-      let errMsg = ''
+      preferredInlineModel = modelId
       try {
-        const errBody = await res.json()
-        errMsg = errBody?.error?.message || ''
+        if (typeof window !== 'undefined') window.localStorage.setItem(INLINE_MODEL_STORAGE_KEY, modelId)
       } catch (_) {}
-      console.warn(`[OffCode Inline AI] ${modelId} HTTP ${res.status}${errMsg ? `: ${errMsg}` : ''}`)
-      if (res.status === 401 || res.status === 403) {
-        const mapped = mapAiHttpError(res.status, errMsg)
-        throw mapped
-      }
-    }
 
-    if (!data) return { completion: '', usage: null }
-    const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || ''
-    return {
-      completion: cleanCompletionText(rawText),
-      usage: extractUsageMetadata(data, false, prompt, rawText)
+      const contentType = res.headers?.get?.('content-type') || ''
+      if (res.body && typeof res.body.getReader === 'function' && !contentType.includes('application/json')) {
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let sseBuffer = ''
+        let rawAccum = ''
+        let lastUsage = null
+
+        const handleSseLine = (rawLine) => {
+          const trimmed = rawLine.trim()
+          if (!trimmed.startsWith('data:')) return
+          const jsonStr = trimmed.slice(5).trim()
+          if (!jsonStr || jsonStr === '[DONE]') return
+          try {
+            const chunk = JSON.parse(jsonStr)
+            if (chunk.usageMetadata) lastUsage = chunk
+            const delta = chunk?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || ''
+            if (delta) {
+              rawAccum += delta
+              if (onPartial && !attemptController.signal.aborted) {
+                const cleanedPartial = cleanCompletionText(rawAccum, true)
+                if (cleanedPartial) onPartial(cleanedPartial)
+              }
+            }
+          } catch (_) {}
+        }
+
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          sseBuffer += decoder.decode(value, { stream: true })
+          const lines = sseBuffer.split(/\r?\n/)
+          sseBuffer = lines.pop() || ''
+          for (const l of lines) handleSseLine(l)
+        }
+        if (sseBuffer.trim()) handleSseLine(sseBuffer)
+
+        return {
+          completion: cleanCompletionText(rawAccum, false),
+          usage: extractUsageMetadata(lastUsage, false, prompt, rawAccum)
+        }
+      }
+
+      // JSON response (or Playwright mocked generateContent/streamGenerateContent JSON)
+      const data = await res.json()
+      const items = Array.isArray(data) ? data : [data]
+      const rawText = items
+        .map((d) => d?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '')
+        .join('')
+      const usageChunk = items.find((d) => d?.usageMetadata) || items[0]
+      return {
+        completion: cleanCompletionText(rawText, false),
+        usage: extractUsageMetadata(usageChunk, false, prompt, rawText)
+      }
+    } catch (err) {
+      if (err?.isRateLimit || err?.isKeyError) throw err
+      if (onAbortOuter?.aborted) return { completion: '', usage: null }
+      console.warn(`[OffCode Inline AI] ${modelId} failed/timed out, trying fallback...`)
+    } finally {
+      clearTimeout(timer)
+      if (onAbortOuter) onAbortOuter.removeEventListener('abort', forwardAbort)
     }
-  } finally {
-    clearTimeout(timer)
-    if (signal) signal.removeEventListener('abort', onAbort)
   }
+
+  return { completion: '', usage: null }
 }

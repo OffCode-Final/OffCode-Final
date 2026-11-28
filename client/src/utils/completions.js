@@ -472,3 +472,80 @@ export function createLanguageCompletionSources(ext, getRoomCompletions) {
 
   return [langSource, completeAnyWord, roomWordsSource]
 }
+
+/**
+ * Predicts obvious sequential/arithmetic patterns in 0ms without hitting an LLM API.
+ * Example: a=10 / b=20 / c=30 / d=40 / e=  -> "50"
+ *          print(1) / print(2) / [blank] -> "print(3)"
+ */
+export function predictLocalPattern(beforeText) {
+  if (!beforeText || typeof beforeText !== 'string') return ''
+  const lines = beforeText.split('\n')
+  const curLine = lines[lines.length - 1] || ''
+  const prevNonEmpty = []
+  for (let i = lines.length - 2; i >= 0 && prevNonEmpty.length < 6; i--) {
+    if (lines[i].trim()) prevNonEmpty.unshift(lines[i])
+  }
+  if (prevNonEmpty.length < 2) return ''
+
+  // Case 1: Assignment with numeric progression where user typed LHS + '=' (e.g., e=)
+  const curAssignMatch = curLine.match(/^(\s*)((?:const|let|var|mut)?\s*[A-Za-z_$][\w$]*\s*=\s*)$/)
+  if (curAssignMatch) {
+    const parsedNums = prevNonEmpty
+      .slice(-4)
+      .map((l) => l.match(/^\s*(?:const|let|var|mut)?\s*[A-Za-z_$][\w$]*\s*=\s*(-?\d+(?:\.\d+)?)\s*(;?)\s*$/))
+    if (parsedNums.length >= 2 && parsedNums.every(Boolean)) {
+      const n1 = Number(parsedNums[parsedNums.length - 2][1])
+      const n2 = Number(parsedNums[parsedNums.length - 1][1])
+      const semi = parsedNums[parsedNums.length - 1][2] || ''
+      if (Number.isFinite(n1) && Number.isFinite(n2)) {
+        const nextVal = n2 + (n2 - n1)
+        const formatted = Number.isInteger(n1) && Number.isInteger(n2) ? String(Math.round(nextVal)) : String(nextVal)
+        return formatted + semi
+      }
+    }
+  }
+
+  // Case 2: Blank/indented new line after sequential assignments (a=10, b=20 -> c=30; x1=1, x2=2 -> x3=3)
+  if (curLine.trim() === '') {
+    const indent = curLine
+    const p1 = prevNonEmpty[prevNonEmpty.length - 2].match(/^(\s*)((?:const|let|var)?\s*)([A-Za-z_$][\w$]*)(\s*=\s*)(-?\d+)\s*(;?)\s*$/)
+    const p2 = prevNonEmpty[prevNonEmpty.length - 1].match(/^(\s*)((?:const|let|var)?\s*)([A-Za-z_$][\w$]*)(\s*=\s*)(-?\d+)\s*(;?)\s*$/)
+    if (p1 && p2 && p1[2] === p2[2]) {
+      const name1 = p1[3]
+      const name2 = p2[3]
+      const v1 = parseInt(p1[5], 10)
+      const v2 = parseInt(p2[5], 10)
+      const nextVal = v2 + (v2 - v1)
+      let nextName = null
+      if (name1.length === 1 && name2.length === 1 && name2.charCodeAt(0) === name1.charCodeAt(0) + 1 && /[a-yA-Y]/.test(name2)) {
+        nextName = String.fromCharCode(name2.charCodeAt(0) + 1)
+      } else {
+        const m1 = name1.match(/^(.*?)(\d+)$/)
+        const m2 = name2.match(/^(.*?)(\d+)$/)
+        if (m1 && m2 && m1[1] === m2[1] && parseInt(m2[2], 10) === parseInt(m1[2], 10) + 1) {
+          nextName = m2[1] + String(parseInt(m2[2], 10) + 1)
+        }
+      }
+      if (nextName) {
+        const linePrefix = indent ? '' : p2[1]
+        return `${linePrefix}${p2[2]}${nextName}${p2[4]}${nextVal}${p2[6] || ''}`
+      }
+    }
+
+    // Case 3: Repeated call/statement with single incrementing integer (print(1), print(2) -> print(3))
+    const l1 = prevNonEmpty[prevNonEmpty.length - 2]
+    const l2 = prevNonEmpty[prevNonEmpty.length - 1]
+    const d1 = l1.match(/^(.*?)(-?\d+)(\D*)$/)
+    const d2 = l2.match(/^(.*?)(-?\d+)(\D*)$/)
+    if (d1 && d2 && d1[1] === d2[1] && d1[3] === d2[3]) {
+      const step = parseInt(d2[2], 10) - parseInt(d1[2], 10)
+      if (step !== 0 && Math.abs(step) <= 100) {
+        const prefix = curLine ? d2[1].trimStart() : d2[1]
+        return `${prefix}${parseInt(d2[2], 10) + step}${d2[3]}`
+      }
+    }
+  }
+
+  return ''
+}

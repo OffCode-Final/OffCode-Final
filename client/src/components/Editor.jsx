@@ -54,7 +54,7 @@ import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 
 import { getUndoManager } from '../utils/undoCache'
 import { getFileExtension, getLanguageName, normalizeLineEndings } from '../utils/helpers'
-import { collectRoomIdentifiers, createLanguageCompletionSources } from '../utils/completions'
+import { collectRoomIdentifiers, createLanguageCompletionSources, predictLocalPattern } from '../utils/completions'
 import { createUserChangesExtension, userChangesCompartment } from '../utils/userChanges'
 import { fetchInlineCompletionWithGemini } from '../ai/gemini'
 import CustomizePopover, { DEFAULT_PREFS, saveEditorPrefs, ensureGoogleFontLoaded } from './CustomizePopover'
@@ -1677,6 +1677,20 @@ export default function Editor({
           })
           return
         }
+        const localPred = predictLocalPattern(beforeText)
+        if (localPred) {
+          const cands = storeCachedInline(fileName, beforeText, lineBeforeCursor, localPred, false)
+          scheduleView.dispatch({
+            effects: setAiGhostEffect.of({
+              pos: sel.head,
+              text: localPred,
+              candidates: cands.length > 0 ? cands : [localPred],
+              activeIndex: 0,
+              cacheKey
+            })
+          })
+          return
+        }
       }
 
       // Enforce 45 requests/minute client cap
@@ -1693,6 +1707,7 @@ export default function Editor({
       if (onAiInlineStatusRef.current) onAiInlineStatusRef.current('suggesting')
 
       const excludeSuggestions = altMode && curGhost?.candidates ? curGhost.candidates : []
+      let lastStreamed = ''
 
       try {
         const res = await fetchInlineCompletionWithGemini({
@@ -1702,6 +1717,27 @@ export default function Editor({
           beforeText,
           afterText,
           signal: controller.signal,
+          onPartial: (partialText) => {
+            if (controller.signal.aborted || scheduleView.isDestroyed || !partialText || partialText === lastStreamed) return
+            const curSel = scheduleView.state.selection.main
+            if (!curSel.empty || curSel.head !== requestPos) return
+            if (!aiInlineEnabledRef.current || isOfflineRef.current) return
+            lastStreamed = partialText
+            const existing = curGhost?.candidates || []
+            const streamCands = altMode && existing.length > 0
+              ? [...existing, partialText]
+              : [partialText]
+            const streamIdx = streamCands.length - 1
+            scheduleView.dispatch({
+              effects: setAiGhostEffect.of({
+                pos: requestPos,
+                text: partialText,
+                candidates: streamCands,
+                activeIndex: streamIdx,
+                cacheKey
+              })
+            })
+          },
           excludeSuggestions,
           temperature: altMode ? 0.5 : 0.15
         })
@@ -2016,24 +2052,29 @@ export default function Editor({
               if (notDismissedHere && (atEndOrClosing || onBlankLine) && beforeText.trim()) {
                 // Instant 0ms recall on BOTH cursor return (selectionSet) and backspace/edit (docChanged)
                 const hit = lookupCachedInline(fileName, beforeText, lineBeforeCursor)
-                if (hit) {
+                const localPred = !hit ? predictLocalPattern(beforeText) : ''
+                if (hit || localPred) {
                   queueMicrotask(() => {
                     if (update.view.isDestroyed || update.view.state.field(aiGhostField, false)) return
                     const curSel = update.view.state.selection.main
                     if (!curSel.empty || curSel.head !== sel.head) return
+                    const cands = hit
+                      ? hit.candidates
+                      : storeCachedInline(fileName, beforeText, lineBeforeCursor, localPred, false)
+                    const activeCands = cands.length > 0 ? cands : [localPred]
                     update.view.dispatch({
                       effects: setAiGhostEffect.of({
                         pos: sel.head,
-                        text: hit.candidates[0],
-                        candidates: hit.candidates,
+                        text: activeCands[0],
+                        candidates: activeCands,
                         activeIndex: 0,
-                        cacheKey: hit.cacheKey
+                        cacheKey: hit ? hit.cacheKey : `${fileName}\n${beforeText.slice(-1500)}`
                       })
                     })
                   })
                 } else if (update.docChanged || (atEndOrClosing && lineBeforeCursor.trim().length >= 3)) {
                   const scheduleView = update.view
-                  const delayMs = update.docChanged ? 260 : 350
+                  const delayMs = update.docChanged ? 150 : 220
                   aiInlineTimerRef.current = setTimeout(() => {
                     aiInlineTimerRef.current = null
                     runAiInlineSuggest(scheduleView, false, false)
