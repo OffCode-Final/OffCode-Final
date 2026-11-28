@@ -1617,13 +1617,6 @@ button:disabled {
   padding-left: 36px;
   margin-top: 4px;
   flex-wrap: wrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--transition-fast);
-}
-
-.person-row:hover .person-actions,
-.person-row:focus-within .person-actions {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1674,6 +1667,64 @@ button:disabled {
   color: var(--accent-primary);
   border-color: var(--accent-button);
   font-weight: 600;
+}
+
+.btn-ghost-action.btn-kick-user {
+  color: var(--color-warning);
+  border-color: transparent;
+}
+.btn-ghost-action.btn-kick-user:hover {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  border-color: var(--color-warning);
+}
+
+.btn-ghost-action.btn-ban-user {
+  color: var(--color-danger);
+  border-color: transparent;
+}
+.btn-ghost-action.btn-ban-user:hover {
+  background: var(--color-danger);
+  color: #ffffff;
+  border-color: var(--color-danger);
+}
+
+.people-banned-section {
+  border-top: 1px solid var(--border-color);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.people-banned-header {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.people-banned-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.people-banned-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.people-banned-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Remote Collaborative Mouse Pointers */

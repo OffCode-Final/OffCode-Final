@@ -1,4 +1,4 @@
-import { Users, ChevronRight, Crown, PauseCircle, PlayCircle, ShieldCheck } from 'lucide-react'
+import { Users, ChevronRight, Crown, PauseCircle, PlayCircle, ShieldCheck, UserX, Ban } from 'lucide-react'
 
 export default function PeoplePanel({
   users,
@@ -11,6 +11,10 @@ export default function PeoplePanel({
   onTransferHost,
   onStopUser,
   onResumeUser,
+  onKickUser,
+  onBanUser,
+  onUnbanUser,
+  bannedUsers = [],
   frozenUserIds,
   isCollapsed = false,
   onToggleCollapse
@@ -161,20 +165,52 @@ export default function PeoplePanel({
                         </button>
 
                         {!isUserHost && (
-                          <button
-                            type="button"
-                            className="btn-ghost-action btn-make-host"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              if (window.confirm(`Transfer host privileges to ${u.name}?`)) {
-                                if (onTransferHost) onTransferHost(u.userId)
-                              }
-                            }}
-                            title={`Make ${u.name} the room host`}
-                            aria-label={`Make ${u.name} the room host`}
-                          >
-                            <ShieldCheck size={13} strokeWidth={1.75} />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="btn-ghost-action btn-make-host"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (window.confirm(`Transfer host privileges to ${u.name}?`)) {
+                                  if (onTransferHost) onTransferHost(u.userId)
+                                }
+                              }}
+                              title={`Make ${u.name} the room host`}
+                              aria-label={`Make ${u.name} the room host`}
+                            >
+                              <ShieldCheck size={13} strokeWidth={1.75} />
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn-ghost-action btn-kick-user"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (window.confirm(`Kick ${u.name} from the room? They can rejoin with the room link.`)) {
+                                  if (onKickUser) onKickUser(u.userId, u.name)
+                                }
+                              }}
+                              title={`Kick ${u.name} from room`}
+                              aria-label={`Kick ${u.name} from room`}
+                            >
+                              <UserX size={13} strokeWidth={1.75} />
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn-ghost-action btn-ban-user"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (window.confirm(`Ban ${u.name} from this room? They will be removed and blocked from rejoining.`)) {
+                                  if (onBanUser) onBanUser(u.userId, u.name)
+                                }
+                              }}
+                              title={`Ban ${u.name} from room`}
+                              aria-label={`Ban ${u.name} from room`}
+                            >
+                              <Ban size={13} strokeWidth={1.75} />
+                            </button>
+                          </>
                         )}
                       </>
                     )}
@@ -185,6 +221,26 @@ export default function PeoplePanel({
           })
         )}
       </div>
+
+      {isHost && Array.isArray(bannedUsers) && bannedUsers.length > 0 && (
+        <div className="people-banned-section">
+          <div className="people-banned-header">BANNED ({bannedUsers.length})</div>
+          <div className="people-banned-list">
+            {bannedUsers.map((b) => (
+              <div key={b.userId} className="people-banned-row">
+                <span className="people-banned-name" title={b.userId}>{b.name || 'User'}</span>
+                <button
+                  type="button"
+                  className="btn-flat btn-secondary btn-xs btn-unban-user"
+                  onClick={() => onUnbanUser && onUnbanUser(b.userId, b.name)}
+                >
+                  Unban
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </aside>
   )
 }

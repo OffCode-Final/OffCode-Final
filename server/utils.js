@@ -22,6 +22,13 @@ export const getPersistence = () => persistence;
 export const docs = new Map();
 export const roomPasswords = new Map();
 export const createdRooms = new Set();
+export const roomBans = new Map(); // roomName -> Map<userId, { name, bannedAt }>
+
+export const isUserBanned = (roomName, uid) => {
+  const cleanRoom = (roomName || '').trim().toLowerCase();
+  if (!cleanRoom || !uid) return false;
+  return Boolean(roomBans.get(cleanRoom)?.has(uid));
+};
 
 const messageSync = 0;
 const messageAwareness = 1;
@@ -148,6 +155,7 @@ const closeConn = (doc, conn) => {
         docs.delete(doc.name);
         roomPasswords.delete(doc.name);
         createdRooms.delete(doc.name);
+        roomBans.delete(doc.name);
         try {
           doc.destroy();
         } catch (_) {}
@@ -184,12 +192,23 @@ const pingTimeout = 30000;
 export const setupWSConnection = (conn, req, { docName = (req.url || '').slice(1).split('?')[0], gc = true } = {}) => {
   const cleanDocName = decodeURIComponent(docName).trim().toLowerCase();
 
-  // Extract password from query string: ?pass=...
+  // Extract password & userId from query string: ?pass=...&uid=...
   let providedPassword = '';
+  let providedUid = '';
   try {
     const parsedUrl = new URL(req.url, 'http://localhost');
     providedPassword = (parsedUrl.searchParams.get('pass') || '').trim();
+    providedUid = (parsedUrl.searchParams.get('uid') || '').trim();
   } catch (_) {}
+
+  // Reject banned users before admitting to Yjs sync
+  if (isUserBanned(cleanDocName, providedUid)) {
+    console.warn(`[Moderation] Rejected banned user "${providedUid}" from "${cleanDocName}"`);
+    try {
+      conn.close(4409, 'Banned by host');
+    } catch (_) {}
+    return;
+  }
 
   // Enforce password if room has one
   if (roomPasswords.has(cleanDocName)) {
@@ -204,6 +223,7 @@ export const setupWSConnection = (conn, req, { docName = (req.url || '').slice(1
   }
 
   conn.binaryType = 'arraybuffer';
+  conn.userId = providedUid;
   const doc = getYDoc(cleanDocName, gc);
   doc.conns.set(conn, new Set());
   createdRooms.add(cleanDocName);
@@ -266,4 +286,40 @@ export const setupWSConnection = (conn, req, { docName = (req.url || '').slice(1
       send(doc, conn, encoding.toUint8Array(aEncoder));
     }
   }
+};
+
+export const disconnectRoomUser = (roomName, targetUserId, closeCode = 4403, reason = 'Kicked by host') => {
+  const cleanRoom = (roomName || '').trim().toLowerCase();
+  const doc = docs.get(cleanRoom);
+  if (!doc || !targetUserId) return 0;
+
+  const states = doc.awareness ? doc.awareness.getStates() : new Map();
+  const targets = [];
+  for (const [conn, controlledIds] of doc.conns.entries()) {
+    let matches = conn.userId === targetUserId;
+    if (!matches && controlledIds) {
+      for (const cid of controlledIds) {
+        const st = states.get(cid);
+        if (st && (st.userId === targetUserId || st.user?.id === targetUserId)) {
+          matches = true;
+          break;
+        }
+      }
+    }
+    if (matches) {
+      targets.push(conn);
+    }
+  }
+
+  for (const conn of targets) {
+    try {
+      conn.close(closeCode, reason);
+    } catch (_) {}
+    setTimeout(() => {
+      if (doc.conns.has(conn)) {
+        closeConn(doc, conn);
+      }
+    }, 100);
+  }
+  return targets.length;
 };

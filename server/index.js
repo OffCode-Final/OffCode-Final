@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import qrcode from 'qrcode-terminal';
 import { FilePersistence } from './persistence.js';
-import { setupWSConnection, setPersistence, docs, roomPasswords, createdRooms } from './utils.js';
+import { setupWSConnection, setPersistence, docs, roomPasswords, createdRooms, roomBans, isUserBanned, disconnectRoomUser } from './utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -155,12 +155,15 @@ export function createSyncServer({
         (process.env.NODE_ENV === 'test' && hasDiskData)
       );
       const hasPassword = roomPasswords.has(roomName);
+      const queryUid = (parsedUrl.searchParams.get('uid') || '').trim();
+      const banned = Boolean(queryUid && isUserBanned(roomName, queryUid));
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         room: roomName,
         exists,
         hasPassword,
+        banned,
         activeUsers,
         hasActiveConnections,
         hasDiskData
@@ -255,6 +258,7 @@ export function createSyncServer({
       }
       createdRooms.delete(roomName);
       roomPasswords.delete(roomName);
+      roomBans.delete(roomName);
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
@@ -262,6 +266,74 @@ export function createSyncServer({
         message: `Room "${roomName}" shut down and all room files deleted.`
       }));
       return;
+    }
+
+    // Host moderation endpoint (Kick / Ban / Unban): POST /api/rooms/moderate
+    if (req.method === 'POST' && pathname === '/api/rooms/moderate') {
+      const data = await readJsonBody(req);
+      const roomName = (data?.room || '').trim().toLowerCase();
+      const requesterId = (data?.requesterId || '').trim();
+      const targetUserId = (data?.targetUserId || '').trim();
+      const targetName = (data?.targetName || 'User').trim();
+      const action = (data?.action || '').trim().toLowerCase();
+
+      if (!roomName || !requesterId || !targetUserId || !['kick', 'ban', 'unban'].includes(action)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid moderation request.' }));
+        return;
+      }
+
+      const inMemoryDoc = docs.get(roomName);
+      if (!inMemoryDoc) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Room not found.' }));
+        return;
+      }
+
+      const hostId = inMemoryDoc.getMap('meta')?.get('hostId');
+      if (hostId && hostId !== requesterId) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Only the room host can perform moderation actions.' }));
+        return;
+      }
+
+      if (targetUserId === requesterId) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Host cannot kick or ban themselves.' }));
+        return;
+      }
+
+      if (action === 'kick') {
+        const disconnected = disconnectRoomUser(roomName, targetUserId, 4403, 'Kicked by host');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, action: 'kick', disconnected }));
+        return;
+      }
+
+      if (action === 'ban') {
+        if (!roomBans.has(roomName)) {
+          roomBans.set(roomName, new Map());
+        }
+        const banEntry = { userId: targetUserId, name: targetName, bannedAt: Date.now() };
+        roomBans.get(roomName).set(targetUserId, banEntry);
+        try {
+          inMemoryDoc.getMap('banned').set(targetUserId, banEntry);
+        } catch (_) {}
+        const disconnected = disconnectRoomUser(roomName, targetUserId, 4409, 'Banned by host');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, action: 'ban', disconnected }));
+        return;
+      }
+
+      if (action === 'unban') {
+        roomBans.get(roomName)?.delete(targetUserId);
+        try {
+          inMemoryDoc.getMap('banned').delete(targetUserId);
+        } catch (_) {}
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, action: 'unban' }));
+        return;
+      }
     }
 
     // Active rooms status endpoint

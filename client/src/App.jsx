@@ -42,7 +42,7 @@ import AiChatPanel from './components/AiChatPanel'
 import { loadAiUsage, addUsageSample, resetAiUsage } from './utils/aiStorage'
 import { DEFAULT_PREFS } from './components/CustomizePopover'
 import { runRemoteCode, isOnlineLanguage } from './run/remote.js'
-import { parsePythonTraceback, parseJsError, parseHtmlError } from './utils/errorParser'
+import { parsePythonTraceback, parseJsError, parseHtmlError, parseRemoteError } from './utils/errorParser'
 import {
   isFileSystemAccessSupported,
   isSaveFilePickerSupported,
@@ -152,6 +152,8 @@ export default function App() {
   const [isChatOpen, setIsChatOpen] = useState(false)
   const [unreadChatCount, setUnreadChatCount] = useState(0)
   const [frozenUserIds, setFrozenUserIds] = useState(new Set())
+  const [bannedUsers, setBannedUsers] = useState([])
+  const [joinNotice, setJoinNotice] = useState('')
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false)
   const [isMobilePeopleOpen, setIsMobilePeopleOpen] = useState(false)
   const [showUserChanges, setShowUserChanges] = useState(() => {
@@ -462,6 +464,7 @@ export default function App() {
 
   // Join workspace
   const handleJoin = ({ userName, roomId, password = '' }) => {
+    setJoinNotice('')
     updateUrlRoom(roomId)
     let savedPref = null
     try {
@@ -512,6 +515,7 @@ export default function App() {
     setActiveFile(null)
     setOpenFiles([])
     setUsers([])
+    setBannedUsers([])
     updateUrlRoom('')
   }
 
@@ -815,6 +819,31 @@ export default function App() {
     updateFrozen()
     frozenMap.observe(updateFrozen)
 
+    // Listen to banned users map
+    const bannedMap = ws.ydoc.getMap('banned')
+    const updateBanned = () => {
+      const list = []
+      bannedMap.forEach((val, uid) => {
+        if (val) {
+          list.push({ userId: uid, name: val.name || 'User', bannedAt: val.bannedAt || 0 })
+        }
+      })
+      list.sort((a, b) => (b.bannedAt || 0) - (a.bannedAt || 0))
+      setBannedUsers(list)
+    }
+    updateBanned()
+    bannedMap.observe(updateBanned)
+
+    // Listen for host kick / ban eviction from WebSocket room
+    const unsubRemoved = ws.onRemoved
+      ? ws.onRemoved((info) => {
+          const cleanRoom = roomId ? roomId.trim().toLowerCase() : ''
+          if (cleanRoom) cleanupLocalRoomPersistence(cleanRoom)
+          setJoinNotice(info?.message || 'You were removed from the room by the host.')
+          handleLeaveRoom()
+        })
+      : () => {}
+
     // Subscribe to Undo/Redo stack changes
     const unsubUndoStack = onUndoStackChange((depths) => {
       setUndoDepths({ ...depths })
@@ -872,6 +901,8 @@ export default function App() {
       window.removeEventListener('pagehide', handlePageUnload)
       window.removeEventListener('beforeunload', handlePageUnload)
       frozenMap.unobserve(updateFrozen)
+      bannedMap.unobserve(updateBanned)
+      unsubRemoved()
       unsubStatus()
       unsubFiles()
       unsubUndoStack()
@@ -916,6 +947,54 @@ export default function App() {
     logEvent('host', `Resumed editing for user ${targetUserId}`)
     showToast('Resumed editing for collaborator', 'success')
   }, [workspace, isHost, logEvent, showToast])
+
+  const moderateUser = useCallback(async (action, targetUserId, targetName = 'User') => {
+    if (!workspace || !isHost || !session?.roomId || !targetUserId) return
+    const requesterId = workspace.getUserId ? workspace.getUserId() : null
+    if (!requesterId || targetUserId === requesterId) return
+    try {
+      const res = await fetch(`${getServerHttpBase()}/api/rooms/moderate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room: session.roomId,
+          requesterId,
+          targetUserId,
+          targetName,
+          action
+        })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        showToast(data.error || `Failed to ${action} user`, 'danger')
+        return
+      }
+      if (action === 'kick') {
+        logEvent('host', `Kicked ${targetName} (${targetUserId}) from room`)
+        showToast(`Kicked ${targetName} from room`, 'info')
+      } else if (action === 'ban') {
+        logEvent('host', `Banned ${targetName} (${targetUserId}) from room`)
+        showToast(`Banned ${targetName} from room`, 'danger')
+      } else if (action === 'unban') {
+        logEvent('host', `Unbanned ${targetName} (${targetUserId})`)
+        showToast(`Unbanned ${targetName}`, 'success')
+      }
+    } catch (err) {
+      showToast(`Moderation error: ${err.message}`, 'danger')
+    }
+  }, [workspace, isHost, session?.roomId, logEvent, showToast])
+
+  const handleKickUser = useCallback((targetUserId, targetName) => {
+    moderateUser('kick', targetUserId, targetName)
+  }, [moderateUser])
+
+  const handleBanUser = useCallback((targetUserId, targetName) => {
+    moderateUser('ban', targetUserId, targetName)
+  }, [moderateUser])
+
+  const handleUnbanUser = useCallback((targetUserId, targetName) => {
+    moderateUser('unban', targetUserId, targetName)
+  }, [moderateUser])
 
   // Chat Sidebar Toggle & Unread Count Tracking
   const handleToggleChat = useCallback(() => {
@@ -2182,7 +2261,10 @@ export default function App() {
           remoteAbortControllerRef.current = null
           setIsRunning(false)
           if (result.stdout) appendRunItem(runId, { kind: 'stdout', text: result.stdout })
-          if (result.stderr) appendRunItem(runId, { kind: 'stderr', text: result.stderr })
+          if (result.stderr) {
+            const parsedError = parseRemoteError(result.stderr, code, runFile, ext)
+            appendRunItem(runId, { kind: 'error', parsedError })
+          }
           const failed = Boolean(result.stderr) || (result.status !== undefined && Number(result.status) !== 0)
           finishRun(runId, failed ? 'error' : 'success', result.duration)
         })
@@ -2327,7 +2409,15 @@ export default function App() {
 
   // Show Join screen if not connected
   if (!session || !workspace) {
-    return <JoinScreen onJoin={handleJoin} theme={theme} onToggleTheme={handleToggleTheme} />
+    return (
+      <JoinScreen
+        onJoin={handleJoin}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        notice={joinNotice}
+        onClearNotice={() => setJoinNotice('')}
+      />
+    )
   }
 
   return (
@@ -2577,6 +2667,10 @@ export default function App() {
               onTransferHost={handleTransferHost}
               onStopUser={handleStopUser}
               onResumeUser={handleResumeUser}
+              onKickUser={handleKickUser}
+              onBanUser={handleBanUser}
+              onUnbanUser={handleUnbanUser}
+              bannedUsers={bannedUsers}
               frozenUserIds={frozenUserIds}
               isCollapsed={layout.peopleCollapsed}
               onToggleCollapse={() => updateLayout((prev) => ({ ...prev, peopleCollapsed: !prev.peopleCollapsed }))}

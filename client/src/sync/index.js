@@ -165,6 +165,7 @@ export function createWorkspace({
   const fileListeners = new Set();
   const proposalListeners = new Set();
   const metaListeners = new Set();
+  const removedListeners = new Set();
 
   const notifyStatus = (newStatus) => {
     if (status !== newStatus) {
@@ -221,10 +222,14 @@ export function createWorkspace({
   }
 
   // 2. WebSocket Provider Setup
+  const wsParams = { uid: currentUserId };
+  if (password) {
+    wsParams.pass = password;
+  }
   const wsOptions = {
     connect: true,
     maxBackoffTime: 2500,
-    params: password ? { pass: password } : {}
+    params: wsParams
   };
   if (WebSocketPolyfill) {
     wsOptions.WebSocketPolyfill = WebSocketPolyfill;
@@ -279,6 +284,28 @@ export function createWorkspace({
   awareness.on('change', ensureUniqueColor);
 
   // Track provider connection status
+  provider.on('connection-close', (event) => {
+    const code = event?.code;
+    if (code === 4403 || code === 4409) {
+      provider.shouldConnect = false;
+      try {
+        provider.disconnect();
+      } catch (_) {}
+      const reasonType = code === 4409 ? 'banned' : 'kicked';
+      const message =
+        reasonType === 'banned'
+          ? 'You have been banned from this room by the host.'
+          : 'You were kicked from this room by the host.';
+      removedListeners.forEach((cb) => {
+        try {
+          cb({ type: reasonType, code, message });
+        } catch (err) {
+          console.error('Error in onRemoved callback:', err);
+        }
+      });
+    }
+  });
+
   provider.on('status', (event) => {
     if (isManualOffline) {
       notifyStatus('offline');
@@ -770,6 +797,7 @@ export function createWorkspace({
     statusListeners.clear();
     proposalListeners.clear();
     metaListeners.clear();
+    removedListeners.clear();
 
     try {
       provider.destroy();
@@ -823,6 +851,10 @@ export function createWorkspace({
     onProposalsChange,
     acceptProposal,
     rejectProposal,
-    revertProposal
+    revertProposal,
+    onRemoved: (cb) => {
+      removedListeners.add(cb);
+      return () => removedListeners.delete(cb);
+    }
   };
 }

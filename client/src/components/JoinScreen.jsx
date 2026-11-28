@@ -13,6 +13,7 @@ import {
   siRuby
 } from 'simple-icons'
 import { getInitialRoomFromUrl, copyToClipboard } from '../utils/helpers'
+import { getUserId } from '../sync'
 import AnimatedLogo from './AnimatedLogo'
 
 const SUPPORTED_LANG_MARKS = [
@@ -120,17 +121,23 @@ function LiveTypingDemo() {
   )
 }
 
-export default function JoinScreen({ onJoin, theme = 'dark', onToggleTheme }) {
+export default function JoinScreen({ onJoin, theme = 'dark', onToggleTheme, notice = '', onClearNotice }) {
   const cardRef = useRef(null)
   const [tab, setTab] = useState('join') // 'create' | 'join'
   const [userName, setUserName] = useState('')
   const [roomId, setRoomId] = useState('')
   const [roomPassword, setRoomPassword] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(notice || '')
   const [missingRoomWarning, setMissingRoomWarning] = useState(false)
   const [copied, setCopied] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [roomStatus, setRoomStatus] = useState(null)
+
+  useEffect(() => {
+    if (notice) {
+      setError(notice)
+    }
+  }, [notice])
 
   const generateRandomRoom = () => {
     return `room-${Math.floor(1000 + Math.random() * 9000)}`
@@ -271,12 +278,21 @@ export default function JoinScreen({ onJoin, theme = 'dark', onToggleTheme }) {
     setMissingRoomWarning(false)
 
     try {
+      const uid = getUserId()
       if (tab === 'join') {
-        const checkRes = await fetch(`${httpBase}/api/room-check/${encodeURIComponent(cleanRoom)}`)
+        const checkRes = await fetch(
+          `${httpBase}/api/room-check/${encodeURIComponent(cleanRoom)}?uid=${encodeURIComponent(uid)}`
+        )
         const checkData = checkRes.ok ? await checkRes.json() : null
 
         if (!checkData || !checkData.exists) {
           setMissingRoomWarning(true)
+          setIsSubmitting(false)
+          return
+        }
+
+        if (checkData.banned) {
+          setError('You have been banned from this room by the host.')
           setIsSubmitting(false)
           return
         }

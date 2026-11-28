@@ -391,3 +391,211 @@ export function parseHtmlError(errPayload, rawHtml = '', resolvedHtml = '', file
     rawText
   }
 }
+
+export function getRemoteHint(errorType, message, ext = '', fileName = '') {
+  const msg = String(message || '')
+  if (/class\s+\S+\s+is\s+public,\s+should\s+be\s+declared\s+in\s+a\s+file\s+named/i.test(msg)) {
+    const clsMatch = msg.match(/class\s+(\S+)\s+is\s+public/i)
+    const clsName = clsMatch ? clsMatch[1] : 'Main'
+    return `In Java, either remove "public" from class ${clsName} or rename the file to ${clsName}.java.`
+  }
+  if (/expected\s+['"]?;['"]?|missing\s+['"]?;['"]?|expected\s+['"]?;['"]?\s+before/i.test(msg)) {
+    return 'Check this line or the line above for a missing semicolon ";".'
+  }
+  if (/unterminated|unclosed\s+(?:string|character|comment)|missing\s+terminating/i.test(msg)) {
+    return 'A string, character quote, or block comment was opened and never closed.'
+  }
+  if (/syntax\s+error|parse\s+error|unexpected\s+token|unexpected\s+EOF|expected\s+['")\]}]/i.test(msg) || errorType === 'SyntaxError') {
+    return 'Check brackets, parentheses, quotes, and syntax around this line.'
+  }
+  if (/division\s+by\s+zero|divide\s+by\s+zero|ArithmeticException/i.test(msg) || errorType === 'ZeroDivisionError' || errorType === 'ArithmeticException') {
+    return 'You cannot divide by zero. Check the divisor before dividing.'
+  }
+  if (/declared\s+(?:and\s+)?not\s+used|imported\s+and\s+not\s+used/i.test(msg)) {
+    return 'Go treats unused variables or imports as compile errors. Use or remove them.'
+  }
+  if (/cannot\s+find\s+symbol|undeclared|not\s+declared|undefined\s+reference|cannot\s+find\s+value|undefined:\s*|undefined\s+local\s+variable|undefined\s+variable|NameError|NoMethodError/i.test(msg) || errorType === 'NameError') {
+    return 'This variable, function, or symbol is not defined or imported yet. Check the spelling or declare it first.'
+  }
+  if (/incompatible\s+types|cannot\s+convert|type\s+mismatch|mismatched\s+types|TypeError/i.test(msg) || errorType === 'TypeError') {
+    return 'A value or argument does not match the expected type.'
+  }
+  if (/index\s+out\s+of\s+(?:bounds|range)|ArrayIndexOutOfBoundsException|panic:\s*runtime\s+error:\s*index/i.test(msg)) {
+    return 'An array, slice, or list index is out of bounds. Check its length first.'
+  }
+  if (/NullPointerException|nil\s+pointer\s+dereference|segmentation\s+fault/i.test(msg)) {
+    return 'A null/nil pointer or uninitialized reference was accessed.'
+  }
+  if (ext === 'java' && /error:/i.test(msg)) {
+    return 'Check the highlighted Java line and message above.'
+  }
+  return 'Check the highlighted line and error details above.'
+}
+
+/**
+ * Parses compiler and runtime stderr from remote languages (C, C++, Java, Go, Rust, PHP, Ruby)
+ * into the same structured error card format used by Python/JS/HTML.
+ */
+export function parseRemoteError(rawStderr, code = '', fileName = 'main', ext = '') {
+  const rawText = String(rawStderr || '').trim()
+  const lines = rawText.split(/\r?\n/)
+  const codeLines = String(code || '').split(/\r?\n/)
+  const lowerExt = (ext || '').toLowerCase()
+
+  let line = null
+  let col = null
+  let errorType = 'Error'
+  let message = ''
+  let compilerCodeLine = null
+  let compilerCaretLine = null
+
+  // 1. Extract line & column across C/C++/Java/Go/Rust/PHP/Ruby outputs
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    // Rust format: " --> prog.rs:3:14"
+    let m = l.match(/^\s*-->\s*[^\s:]+:(\d+):(\d+)/)
+    if (m) {
+      line = parseInt(m[1], 10)
+      col = parseInt(m[2], 10)
+      break
+    }
+    // GCC / G++ / Go / javac / Ruby / Rust panic / PHP Fatal:
+    // e.g. "prog.java:1: error: ..." or "./prog.go:4:2: ..." or "prog.c:5:10: error: ..." or "prog.rb:3:in ..."
+    m = l.match(/(?:^|\s|\()(?:\.\/|\/tmp\/[^\s:/]+\/|[^\s:()]*\/)?(?:prog\.[a-z0-9]+|Main\.java|[^:\s()]+\.(?:c|cpp|cc|cxx|h|hpp|java|go|rs|php|rb)):(\d+)(?::(\d+))?/i)
+    if (m) {
+      line = parseInt(m[1], 10)
+      col = m[2] ? parseInt(m[2], 10) : null
+      break
+    }
+    // PHP parse/fatal error: "... in /.../prog.php on line 4"
+    m = l.match(/\bin\s+\S+\s+on\s+line\s+(\d+)/i)
+    if (m) {
+      line = parseInt(m[1], 10)
+      break
+    }
+  }
+
+  // 2. Capture compiler-echoed source & caret lines if available (javac, gcc, rustc)
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*\^+\s*$|^\s*~*\^~*\s*$/.test(lines[i]) && i > 0) {
+      compilerCaretLine = lines[i]
+      compilerCodeLine = lines[i - 1]
+      break
+    }
+    const rustPipeCaret = lines[i].match(/^\s*\|\s*(\^+[~^]*)\s*$/)
+    if (rustPipeCaret && i > 0) {
+      const rustSrc = lines[i - 1].match(/^\s*\d+\s*\|\s?(.*)$/)
+      if (rustSrc) {
+        compilerCodeLine = rustSrc[1]
+        const pipeIdx = lines[i].indexOf('|')
+        const caretStart = lines[i].indexOf('^', pipeIdx)
+        const srcPipeIdx = lines[i - 1].indexOf('|')
+        if (caretStart > pipeIdx && srcPipeIdx >= 0) {
+          const colOffset = Math.max(0, (caretStart - pipeIdx) - 1)
+          compilerCaretLine = ' '.repeat(colOffset) + rustPipeCaret[1]
+        }
+        break
+      }
+    }
+  }
+
+  // 3. Extract primary errorType and clean message
+  const firstMeaningful = lines.find((l) => l.trim() && !/^\s*\d+\s*error[s]?\s*$/i.test(l) && !/^For more information/i.test(l)) || rawText
+  let primaryLine = firstMeaningful.trim()
+
+  // Strip leading internal path/line prefix like "prog.java:1: error: " or "./prog.go:4:2: "
+  primaryLine = primaryLine.replace(/^(?:\.\/|\/[^\s:]+\/)?(?:prog\.[a-z0-9]+|Main\.java|[^:\s()]+\.[a-z0-9]+):\d+(?::\d+)?:\s*(?:in\s+[^:]+:\s*)?/i, '')
+
+  // Extract typed errors across compilers & runtimes
+  const rustErr = primaryLine.match(/^error(?:\[(E\d+)\])?:\s*(.+)$/i)
+  const javaEx = rawText.match(/Exception in thread "[^"]+"\s+(?:[a-z0-9_.]+\.)?([A-Za-z0-9_]+(?:Exception|Error))(?::\s*(.*))?/i)
+  const rubyErr = rawText.match(/\(([A-Z][A-Za-z0-9_]*(?:Error|Exception))\)\s*$/m)
+  const phpErr = primaryLine.match(/^PHP\s+(Parse error|Fatal error|Warning|Notice):\s*(.+)$/i) || primaryLine.match(/^(Parse error|Fatal error):\s*(.+)$/i)
+  const goPanic = rawText.match(/^panic:\s*(.+)$/m)
+  const fatalC = primaryLine.match(/^(?:fatal\s+)?error:\s*(.+)$/i)
+
+  if (javaEx) {
+    errorType = javaEx[1]
+    message = (javaEx[2] || primaryLine).trim()
+  } else if (rustErr) {
+    errorType = rustErr[1] ? `Error ${rustErr[1]}` : 'CompileError'
+    message = rustErr[2].trim()
+  } else if (phpErr) {
+    errorType = phpErr[1].replace(/\s+/g, '')
+    message = phpErr[2].replace(/\s+in\s+\S+(?:\s+on\s+line\s+\d+|:\d+)\s*$/i, '').trim()
+  } else if (rubyErr) {
+    errorType = rubyErr[1]
+    message = primaryLine.replace(/\s*\([A-Z][A-Za-z0-9_]*(?:Error|Exception)\)\s*$/, '').trim()
+  } else if (goPanic) {
+    errorType = 'Panic'
+    message = goPanic[1].trim()
+  } else if (fatalC) {
+    message = fatalC[1].trim()
+    errorType = /syntax/i.test(message) ? 'SyntaxError' : 'CompileError'
+  } else {
+    message = primaryLine
+    if (/syntax/i.test(message)) errorType = 'SyntaxError'
+  }
+
+  if (/syntax/i.test(message) && errorType === 'CompileError') {
+    errorType = 'SyntaxError'
+  }
+
+  // Normalize internal filenames ("prog.java" -> "java.java") in visible message
+  if (fileName) {
+    message = message.replace(/\bprog\.(c|cpp|cc|cxx|java|go|rs|php|rb)\b/gi, fileName)
+  }
+
+  if (line && codeLines.length > 0 && line > codeLines.length) {
+    line = codeLines.length
+  }
+
+  let sourceLine = null
+  let caretLine = null
+  if (line && line >= 1 && line <= codeLines.length) {
+    const rawLine = codeLines[line - 1]
+    const lead = (rawLine.match(/^ */) || [''])[0].length
+    sourceLine = rawLine.slice(lead)
+
+    if (col && col >= 1) {
+      const shiftedCol = Math.max(1, col - lead)
+      caretLine = ' '.repeat(shiftedCol - 1) + '^'
+    } else if (compilerCaretLine) {
+      const caretIdx = compilerCaretLine.search(/\^/)
+      if (caretIdx >= 0) {
+        const compLead = compilerCodeLine ? (compilerCodeLine.match(/^ */) || [''])[0].length : 0
+        const shiftedCol = Math.max(1, caretIdx + 1 - Math.min(compLead, lead))
+        caretLine = ' '.repeat(shiftedCol - 1) + '^'
+      }
+    }
+  } else if (compilerCodeLine) {
+    const stripped = stripCommonLeadingSpaces(compilerCodeLine, compilerCaretLine)
+    sourceLine = stripped.sourceLine
+    caretLine = stripped.caretLine
+  }
+
+  const titlePrefix = errorType === 'SyntaxError'
+    ? 'Syntax error'
+    : errorType === 'CompileError'
+    ? 'Compile error'
+    : errorType
+
+  const title = line ? `${titlePrefix} on line ${line}` : titlePrefix
+  const locationLabel = line ? `${fileName}:${line}` : null
+
+  return {
+    title,
+    errorType,
+    message,
+    fileName,
+    locationLabel,
+    line,
+    col,
+    clickable: Boolean(line),
+    sourceLine,
+    caretLine,
+    stack: [],
+    hint: getRemoteHint(errorType, message, lowerExt, fileName),
+    rawText
+  }
+}
