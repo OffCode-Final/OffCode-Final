@@ -8,6 +8,7 @@ import qrcode from 'qrcode-terminal';
 import { FilePersistence } from './persistence.js';
 import { setupWSConnection, setPersistence, docs, roomPasswords, createdRooms, roomBans, isUserBanned, disconnectRoomUser } from './utils.js';
 import { createRuntimesManager } from './runtimes.js';
+import { createExtensionsProxy } from './extensions.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,7 +59,8 @@ export function createSyncServer({
   dataDir = process.env.DATA_DIR || path.join(__dirname, 'data'),
   clientDir = process.env.CLIENT_DIR || path.resolve(__dirname, '../client/dist'),
   verbose = true,
-  runtimesManager = null
+  runtimesManager = null,
+  extensionsProxy = null
 } = {}) {
   const persistence = new FilePersistence(dataDir);
   setPersistence(persistence);
@@ -66,6 +68,7 @@ export function createSyncServer({
   const runtimes = runtimesManager || createRuntimesManager({
     autoStartJob: true
   });
+  const extensions = extensionsProxy || createExtensionsProxy();
 
   function readJsonBody(req) {
     return new Promise((resolve) => {
@@ -119,6 +122,11 @@ export function createSyncServer({
     if (pathname === '/api/run' && req.method === 'POST') {
       await runtimes.proxyRunRequest(req, res);
       return;
+    }
+
+    if (pathname.startsWith('/api/extensions/')) {
+      const handled = await extensions.handleRequest(req, res, parsedUrl);
+      if (handled) return;
     }
 
     // Health endpoint

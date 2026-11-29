@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { createWorkspace } from './sync/index.js'
 import {
@@ -46,6 +46,8 @@ import { DEFAULT_PREFS } from './components/CustomizePopover'
 import { runRemoteCode, isOnlineLanguage } from './run/remote.js'
 import { parsePythonTraceback, parseJsError, parseHtmlError, parseRemoteError } from './utils/errorParser'
 import RuntimesPanel from './components/RuntimesPanel'
+import ActivityBar from './components/ActivityBar'
+const ExtensionsPanel = lazy(() => import('./components/ExtensionsPanel'))
 import {
   isFileSystemAccessSupported,
   isSaveFilePickerSupported,
@@ -142,6 +144,12 @@ export default function App() {
   const [runtimesInfo, setRuntimesInfo] = useState(null)
   const [isRuntimesOpen, setIsRuntimesOpen] = useState(false)
   const [isRuntimesLoading, setIsRuntimesLoading] = useState(false)
+  const [sidebarView, setSidebarView] = useState('explorer') // 'explorer' | 'extensions'
+  const [extensionState, setExtensionState] = useState(null)
+  const [previewExtensionTheme, setPreviewExtensionTheme] = useState(null)
+  const [recommendedExtensions, setRecommendedExtensions] = useState([])
+  const [ignoredRecommendations, setIgnoredRecommendations] = useState([])
+  const extHostRef = useRef(null)
 
   // Live Cursors & Follow State
   const [followingUserId, setFollowingUserId] = useState(null)
@@ -955,6 +963,109 @@ export default function App() {
   const isCurrentUserStopped = Boolean(!isHost && myUserId && frozenUserIds.has(myUserId))
   const isReviewMode = mode === 'review'
   const isNonHostReview = isReviewMode && !isHost
+
+  // Lazy-initialize Extension Host after first paint (zero startup overhead)
+  useEffect(() => {
+    let cancelled = false
+    const startHost = () => {
+      import('./extensions/extensionHost.js')
+        .then(({ createExtensionHost }) => {
+          if (cancelled) return
+          const host = createExtensionHost({
+            onStateChange: (snapshot) => {
+              if (!cancelled) setExtensionState(snapshot)
+            },
+            onError: (extId, errMsg) => {
+              showToast(`Extension "${extId}" crashed and was disabled: ${errMsg}`, 'error')
+            },
+            getEditorContext: () => editorActionsRef.current?.getEditorContext?.() || { text: '', language: '', cursor: 0 },
+            applyEditorEdit: (edit) => editorActionsRef.current?.applyLocalEdit?.(edit) || false
+          })
+          extHostRef.current = host
+          host.init()
+        })
+        .catch(() => {})
+    }
+    const timer = typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback(startHost, { timeout: 600 })
+      : setTimeout(startHost, 0)
+    return () => {
+      cancelled = true
+      if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function' && typeof timer === 'number') {
+        try { window.cancelIdleCallback(timer) } catch (_) { clearTimeout(timer) }
+      } else {
+        clearTimeout(timer)
+      }
+      extHostRef.current?.killSwitch?.()
+    }
+  }, [showToast])
+
+  // Observe Host Room Recommended Extensions (stored in shared Yjs room meta; guests accept or ignore locally)
+  useEffect(() => {
+    if (!workspace?.ydoc || !session?.roomId) {
+      setRecommendedExtensions([])
+      return
+    }
+    const ignoreKey = `offcode_ignored_ext_recs_${session.roomId}`
+    try {
+      const savedIgnored = JSON.parse(localStorage.getItem(ignoreKey) || '[]')
+      setIgnoredRecommendations(Array.isArray(savedIgnored) ? savedIgnored : [])
+    } catch (_) {
+      setIgnoredRecommendations([])
+    }
+
+    const meta = workspace.ydoc.getMap('meta')
+    const syncRecs = () => {
+      const list = meta.get('recommendedExtensions')
+      setRecommendedExtensions(Array.isArray(list) ? list : [])
+    }
+    syncRecs()
+    meta.observe(syncRecs)
+    return () => meta.unobserve(syncRecs)
+  }, [workspace, session?.roomId])
+
+  const handleRecommendExtensionForRoom = useCallback((ext) => {
+    if (!workspace?.ydoc || !isHost || !ext?.id) return
+    const meta = workspace.ydoc.getMap('meta')
+    const existing = Array.isArray(meta.get('recommendedExtensions')) ? meta.get('recommendedExtensions') : []
+    if (existing.some((item) => item.id === ext.id)) {
+      showToast(`${ext.displayName || ext.name} is already recommended for this room.`, 'info')
+      return
+    }
+    meta.set('recommendedExtensions', [
+      ...existing,
+      {
+        id: ext.id,
+        namespace: ext.namespace || null,
+        name: ext.name,
+        displayName: ext.displayName || ext.name,
+        version: ext.version,
+        source: ext.source || (ext.namespace ? 'openvsx' : 'native')
+      }
+    ])
+    showToast(`Recommended ${ext.displayName || ext.name} to room collaborators.`, 'success')
+  }, [workspace, isHost, showToast])
+
+  const handleIgnoreRecommendation = useCallback((extId) => {
+    setIgnoredRecommendations((prev) => {
+      const next = prev.includes(extId) ? prev : [...prev, extId]
+      if (session?.roomId) {
+        try {
+          localStorage.setItem(`offcode_ignored_ext_recs_${session.roomId}`, JSON.stringify(next))
+        } catch (_) {}
+      }
+      return next
+    })
+  }, [session?.roomId])
+
+  const handleRunExtensionCommand = useCallback(async (commandId) => {
+    if (!extHostRef.current) return
+    try {
+      await extHostRef.current.runCommand(commandId)
+    } catch (err) {
+      showToast(err?.message || `Extension command failed`, 'error')
+    }
+  }, [showToast])
 
   // Host Stop & Resume User Handlers
   const handleStopUser = useCallback((targetUserId) => {
@@ -2551,34 +2662,79 @@ export default function App() {
           />
         )}
 
-        {/* Left Sidebar: File explorer */}
+        {/* VS Code-style Activity Bar (Explorer + Extensions) */}
+        {!editorPrefs.focusMode && (
+          <ActivityBar
+            activeView={sidebarView}
+            isSidebarCollapsed={layout.sidebarCollapsed}
+            safeMode={Boolean(extensionState?.safeMode)}
+            recommendedCount={
+              recommendedExtensions.filter(
+                (r) =>
+                  !(extensionState?.installed || []).some((i) => i.id === r.id) &&
+                  !ignoredRecommendations.includes(r.id)
+              ).length
+            }
+            onSelectView={(view) => {
+              if (sidebarView === view && !layout.sidebarCollapsed) {
+                updateLayout((prev) => ({ ...prev, sidebarCollapsed: true }))
+              } else {
+                setSidebarView(view)
+                if (layout.sidebarCollapsed) {
+                  updateLayout((prev) => ({ ...prev, sidebarCollapsed: false }))
+                }
+              }
+            }}
+          />
+        )}
+
+        {/* Left Sidebar: File Explorer or lazy-loaded Extensions Panel */}
         {!editorPrefs.focusMode && (
           <div
             className={`sidebar-container ${isMobileSidebarOpen ? 'mobile-open' : ''} ${layout.sidebarCollapsed ? 'is-collapsed' : ''}`}
             style={{ width: layout.sidebarCollapsed ? 40 : layout.sidebarWidth }}
           >
-            <Sidebar
-              files={files}
-              activeFile={activeFile}
-              onSelectFile={handleSelectFile}
-              onCreateFile={handleCreateFile}
-              onDeleteFile={handleDeleteFile}
-              onRenameFile={handleRenameFile}
-              onDuplicateFile={handleDuplicateFile}
-              onDownloadFile={handleDownloadSingleFile}
-              onCopyFileName={handleCopyFileName}
-              onClearAllFiles={handleClearAllFiles}
-              users={users}
-              isStopped={isCurrentUserStopped}
-              isHost={isHost}
-              onImportFolder={handleImportFolder}
-              onOpenFromComputer={handleOpenFromComputer}
-              onUnlinkFile={handleUnlinkFile}
-              linkedFiles={linkedFiles}
-              fsAccessSupported={fsAccessSupported}
-              isCollapsed={layout.sidebarCollapsed}
-              onToggleCollapse={() => updateLayout((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }))}
-            />
+            {sidebarView === 'extensions' && !layout.sidebarCollapsed ? (
+              <Suspense fallback={<div className="ext-empty">Loading Extensions...</div>}>
+                <ExtensionsPanel
+                  extState={extensionState}
+                  extHost={extHostRef.current}
+                  isOffline={status === 'offline' || (typeof navigator !== 'undefined' && !navigator.onLine)}
+                  isHost={isHost}
+                  recommendedExtensions={recommendedExtensions}
+                  ignoredRecommendations={ignoredRecommendations}
+                  onRecommendForRoom={handleRecommendExtensionForRoom}
+                  onIgnoreRecommendation={handleIgnoreRecommendation}
+                  onPreviewTheme={(th) => setPreviewExtensionTheme(th)}
+                  onClearPreviewTheme={() => setPreviewExtensionTheme(null)}
+                  onShowToast={showToast}
+                  onRunCommand={handleRunExtensionCommand}
+                />
+              </Suspense>
+            ) : (
+              <Sidebar
+                files={files}
+                activeFile={activeFile}
+                onSelectFile={handleSelectFile}
+                onCreateFile={handleCreateFile}
+                onDeleteFile={handleDeleteFile}
+                onRenameFile={handleRenameFile}
+                onDuplicateFile={handleDuplicateFile}
+                onDownloadFile={handleDownloadSingleFile}
+                onCopyFileName={handleCopyFileName}
+                onClearAllFiles={handleClearAllFiles}
+                users={users}
+                isStopped={isCurrentUserStopped}
+                isHost={isHost}
+                onImportFolder={handleImportFolder}
+                onOpenFromComputer={handleOpenFromComputer}
+                onUnlinkFile={handleUnlinkFile}
+                linkedFiles={linkedFiles}
+                fsAccessSupported={fsAccessSupported}
+                isCollapsed={layout.sidebarCollapsed}
+                onToggleCollapse={() => updateLayout((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }))}
+              />
+            )}
           </div>
         )}
 
@@ -2645,6 +2801,10 @@ export default function App() {
             onChangeEditorPrefs={handleUpdateEditorPrefs}
             isCustomizeOpen={isCustomizeOpen}
             onToggleCustomize={() => setIsCustomizeOpen((prev) => !prev)}
+            extensionState={extensionState}
+            previewTheme={previewExtensionTheme}
+            onRunExtensionCommand={handleRunExtensionCommand}
+            onExtensionDocChange={() => extHostRef.current?.notifyDocumentChanged?.()}
           />
 
           {/* Bottom Output & Preview Panel */}
@@ -2754,6 +2914,8 @@ export default function App() {
           aiInlineStatus={aiInlineStatus}
           runtimeBadge={getRuntimeBadgeModel(activeFile, runtimesInfo)}
           onOpenRuntimes={() => setIsRuntimesOpen(true)}
+          extensionStatusItems={extensionState?.statusBarItems || []}
+          vimModeActive={Boolean(extensionState?.vimModeActive)}
         />
       )}
 
@@ -3179,6 +3341,12 @@ export default function App() {
         runtimesInfo={runtimesInfo}
         isLoading={isRuntimesLoading}
         onRefresh={() => fetchRuntimes(true)}
+        extensionSummary={{
+          installedCount: (extensionState?.installed || []).length,
+          enabledCount: (extensionState?.installed || []).filter((e) => e.enabled && !e.lastError).length,
+          safeMode: Boolean(extensionState?.safeMode),
+          activeThemeLabel: extensionState?.activeTheme?.label || null
+        }}
       />
     </div>
   )
