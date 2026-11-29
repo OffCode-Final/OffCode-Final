@@ -7,7 +7,8 @@ export default function RuntimesPanel({
   onClose,
   runtimesInfo,
   isLoading,
-  onRefresh
+  onRefresh,
+  extensionSummary = null
 }) {
   useEffect(() => {
     if (!isOpen) return
@@ -160,6 +161,17 @@ export default function RuntimesPanel({
             </table>
           )}
         </div>
+        {extensionSummary && (
+          <div className="runtimes-meta-bar" style={{ borderTop: '1px solid var(--border-color)', borderBottom: 'none' }}>
+            <span>
+              Extensions: <strong>{extensionSummary.enabledCount}</strong> active / {extensionSummary.installedCount} installed
+              {extensionSummary.activeThemeLabel ? ` · Theme: ${extensionSummary.activeThemeLabel}` : ''}
+            </span>
+            <span className={`runtimes-runner-chip ${extensionSummary.safeMode ? 'offline' : 'online'}`}>
+              {extensionSummary.safeMode ? 'Safe Mode: ON' : 'Extensions: Active'}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   )

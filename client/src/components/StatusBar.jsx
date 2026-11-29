@@ -12,7 +12,9 @@ export default function StatusBar({
   onToggleTheme,
   aiInlineStatus = null,
   runtimeBadge,
-  onOpenRuntimes
+  onOpenRuntimes,
+  extensionStatusItems = [],
+  vimModeActive = false
 }) {
   const getStatusColor = () => {
     switch (status) {
@@ -72,6 +74,16 @@ export default function StatusBar({
       </div>
 
       <div className="status-bar-right">
+        {vimModeActive && (
+          <span className="status-bar-item status-ai-chip" title="Vim Normal mode active (press i for Insert, Alt+V to toggle)">
+            <span>VIM: NORMAL</span>
+          </span>
+        )}
+        {extensionStatusItems.map((item) => (
+          <span key={item.extensionId} className="status-bar-item" title={`Extension: ${item.extensionId}`}>
+            <span>{item.text}</span>
+          </span>
+        ))}
         {aiInlineStatus === 'suggesting' && (
           <span className="status-bar-item status-ai-chip" title="Fetching AI inline suggestion">
             <span>AI suggesting...</span>

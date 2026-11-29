@@ -56,6 +56,13 @@ import { getUndoManager } from '../utils/undoCache'
 import { getFileExtension, getLanguageName, normalizeLineEndings } from '../utils/helpers'
 import { collectRoomIdentifiers, createLanguageCompletionSources, predictLocalPattern } from '../utils/completions'
 import { createUserChangesExtension, userChangesCompartment } from '../utils/userChanges'
+import { buildCodeMirrorThemeFromVsCode } from '../extensions/themeConverter'
+import {
+  buildExtensionSnippetsSource,
+  buildExtensionLanguageData,
+  buildExtensionDecorations,
+  buildExtensionKeymaps
+} from '../extensions/editorIntegration'
 import { fetchInlineCompletionWithGemini } from '../ai/gemini'
 import CustomizePopover, { DEFAULT_PREFS, saveEditorPrefs, ensureGoogleFontLoaded } from './CustomizePopover'
 
@@ -571,6 +578,10 @@ const inlinePreviewCompartment = new Compartment()
 const activeLineCompartment = new Compartment()
 const whitespaceCompartment = new Compartment()
 const aiTooltipCompartment = new Compartment()
+const extensionKeymapsCompartment = new Compartment()
+const extensionLangDataCompartment = new Compartment()
+const extensionDecorationsCompartment = new Compartment()
+const extensionSnippetsCompartment = new Compartment()
 
 const setErrorHighlightEffect = StateEffect.define()
 const setAiGhostEffect = StateEffect.define()
@@ -1149,9 +1160,10 @@ function getCursorCssVars(prefs = DEFAULT_PREFS, currentUserColor = '#6366f1', c
   }
 }
 
-function getEditorTheme(theme, prefs = DEFAULT_PREFS, currentUserColor = '#2563eb') {
+function getEditorTheme(theme, prefs = DEFAULT_PREFS, currentUserColor = '#2563eb', customPalette = null) {
   const isDark = theme !== 'light'
-  const customColors = getThemeColors(prefs.syntaxTheme, isDark)
+  const customColors = customPalette || getThemeColors(prefs.syntaxTheme, isDark)
+  const effectiveDark = customColors ? customColors.isDark : isDark
   const fontSize = `${prefs.fontSize || 13}px`
   const lineHeight = getLineHeightValue(prefs.lineHeight)
   const ligatures = prefs.ligatures ? 'normal' : 'none'
@@ -1174,6 +1186,7 @@ function getEditorTheme(theme, prefs = DEFAULT_PREFS, currentUserColor = '#2563e
     },
     '.cm-scroller': {
       fontFamily: 'var(--editor-font)',
+      backgroundColor: customColors ? customColors.bg : 'transparent',
       backgroundImage: rulerBg,
       backgroundRepeat: 'no-repeat',
       backgroundAttachment: 'local',
@@ -1217,10 +1230,10 @@ function getEditorTheme(theme, prefs = DEFAULT_PREFS, currentUserColor = '#2563e
     },
     '.cm-activeLineGutter': {
       backgroundColor: customColors ? customColors.activeLine : 'var(--editor-active-line)',
-      color: customColors ? customColors.activeGutterFg : 'var(--text-main)'
+      color: customColors ? (customColors.activeGutterFg || customColors.fg) : 'var(--text-main)'
     },
     '&.cm-focused .cm-matchingBracket, &.cm-focused .cm-nonmatchingBracket': {
-      backgroundColor: isDark ? 'rgba(91, 147, 247, 0.2)' : 'rgba(37, 99, 235, 0.15)',
+      backgroundColor: effectiveDark ? 'rgba(91, 147, 247, 0.2)' : 'rgba(37, 99, 235, 0.15)',
       outline: '1px solid var(--accent-primary)'
     },
     '.cm-line': {
@@ -1231,12 +1244,12 @@ function getEditorTheme(theme, prefs = DEFAULT_PREFS, currentUserColor = '#2563e
   if (prefs.indentGuides) {
     baseTheme['.cm-line'] = {
       paddingLeft: '6px',
-      backgroundImage: `repeating-linear-gradient(to right, ${isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.05)'} 0 1px, transparent 1px ${prefs.tabSize || 4}ch)`,
+      backgroundImage: `repeating-linear-gradient(to right, ${effectiveDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.05)'} 0 1px, transparent 1px ${prefs.tabSize || 4}ch)`,
       backgroundRepeat: 'repeat-y'
     }
   }
 
-  return EditorView.theme(baseTheme, { dark: customColors ? customColors.isDark : isDark })
+  return EditorView.theme(baseTheme, { dark: effectiveDark })
 }
 
 function normalizeYTextLineEndings(ytext) {
@@ -1302,7 +1315,11 @@ export default function Editor({
   editorPrefs = DEFAULT_PREFS,
   onChangeEditorPrefs,
   isCustomizeOpen = false,
-  onToggleCustomize
+  onToggleCustomize,
+  extensionState = null,
+  previewTheme = null,
+  onRunExtensionCommand = null,
+  onExtensionDocChange = null
 }) {
   const editorRef = useRef(null)
   const viewRef = useRef(null)
@@ -1313,6 +1330,8 @@ export default function Editor({
   const errorHighlightTimerRef = useRef(null)
   const roomWordsCacheRef = useRef({ key: '', time: 0, words: [] })
   const onAskAiRef = useRef(onAskAiWithQuote)
+  const onExtDocChangeRef = useRef(onExtensionDocChange)
+  onExtDocChangeRef.current = onExtensionDocChange
   const activeFileRef = useRef(activeFile)
   const lastQuotedRangeRef = useRef(null)
   const aiInlineEnabledRef = useRef(false)
@@ -1369,6 +1388,28 @@ export default function Editor({
   useEffect(() => {
     if (!editorActionsRef) return
     editorActionsRef.current = {
+      getEditorContext: () => {
+        const view = viewRef.current
+        if (!view || view.isDestroyed) return { text: '', language: getFileExtension(activeFile), cursor: 0 }
+        return {
+          text: view.state.doc.toString(),
+          language: getFileExtension(activeFile),
+          cursor: view.state.selection.main.head
+        }
+      },
+      applyLocalEdit: ({ from, to, insert }) => {
+        const view = viewRef.current
+        if (!view || view.isDestroyed || readOnly || isStopped) return false
+        const docLen = view.state.doc.length
+        const safeFrom = Math.max(0, Math.min(docLen, Number(from) || 0))
+        const safeTo = Math.max(safeFrom, Math.min(docLen, Number(to) ?? safeFrom))
+        const clean = normalizeLineEndings(String(insert ?? ''))
+        view.dispatch({
+          changes: { from: safeFrom, to: safeTo, insert: clean },
+          userEvent: 'input'
+        })
+        return true
+      },
       getCursorLine: () => {
         const view = viewRef.current
         if (!view || view.isDestroyed) return 1
@@ -1864,13 +1905,39 @@ export default function Editor({
       autoCloseTagsCompartment.of(getAutoCloseTagsExtension(activeFile, editorPrefs.autoCloseBrackets)),
       whitespaceCompartment.of(editorPrefs.showWhitespace ? highlightWhitespace() : []),
       wordWrapCompartment.of(editorPrefs.wordWrap ? EditorView.lineWrapping : []),
-      themeCompartment.of(getEditorTheme(theme, editorPrefs, currentUserColor)),
-      syntaxCompartment.of(getSyntaxTheme(theme, editorPrefs.syntaxTheme)),
+      themeCompartment.of(
+        (() => {
+          const initCustom = previewTheme || extensionState?.activeTheme || null
+          const initConv = initCustom ? buildCodeMirrorThemeFromVsCode(initCustom) : null
+          return initConv
+            ? [
+                getEditorTheme(theme, editorPrefs, currentUserColor, initConv.palette),
+                Prec.highest(initConv.editorTheme)
+              ]
+            : getEditorTheme(theme, editorPrefs, currentUserColor)
+        })()
+      ),
+      syntaxCompartment.of(
+        (() => {
+          const initCustom = previewTheme || extensionState?.activeTheme || null
+          const initConv = initCustom ? buildCodeMirrorThemeFromVsCode(initCustom) : null
+          return initConv ? syntaxHighlighting(initConv.highlightStyle) : getSyntaxTheme(theme, editorPrefs.syntaxTheme)
+        })()
+      ),
       drawSelectionCompartment.of(drawSelection({ cursorBlinkRate: 0 })),
       getLanguageSupport(activeFile, editorPrefs.autoCloseBrackets),
       EditorState.languageData.of(() =>
         completionSources.map((source) => ({ autocomplete: source }))
       ),
+      extensionSnippetsCompartment.of([]),
+      extensionLangDataCompartment.of([]),
+      extensionDecorationsCompartment.of([]),
+      extensionKeymapsCompartment.of([]),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged && onExtDocChangeRef.current) {
+          onExtDocChangeRef.current()
+        }
+      }),
       placeholder('Start typing, or press Ctrl+Enter to run'),
       EditorState.readOnly.of(!isEditable),
       EditorView.editable.of(isEditable),
@@ -2283,11 +2350,25 @@ export default function Editor({
       applyCursorVars(view.defaultCharacterWidth)
     }
 
+    const activeCustomTheme = previewTheme || extensionState?.activeTheme || null
+    const convertedTheme = activeCustomTheme ? buildCodeMirrorThemeFromVsCode(activeCustomTheme) : null
+
     try {
       view.dispatch({
         effects: [
-          themeCompartment.reconfigure(getEditorTheme(theme, editorPrefs, currentUserColor)),
-          syntaxCompartment.reconfigure(getSyntaxTheme(theme, editorPrefs.syntaxTheme)),
+          themeCompartment.reconfigure(
+            convertedTheme
+              ? [
+                  getEditorTheme(theme, editorPrefs, currentUserColor, convertedTheme.palette),
+                  Prec.highest(convertedTheme.editorTheme)
+                ]
+              : getEditorTheme(theme, editorPrefs, currentUserColor)
+          ),
+          syntaxCompartment.reconfigure(
+            convertedTheme
+              ? syntaxHighlighting(convertedTheme.highlightStyle)
+              : getSyntaxTheme(theme, editorPrefs.syntaxTheme)
+          ),
           drawSelectionCompartment.reconfigure(drawSelection({ cursorBlinkRate: 0 })),
           lineNumbersCompartment.reconfigure(
             editorPrefs.lineNumbers
@@ -2323,6 +2404,23 @@ export default function Editor({
       console.warn('[Editor] Failed reconfiguring editor compartments:', err)
     }
 
+    // Reconfigure extension-contributed snippets, lang configs, decorations, and keymaps
+    try {
+      const snipSource = buildExtensionSnippetsSource(activeFile, extensionState)
+      view.dispatch({
+        effects: [
+          extensionSnippetsCompartment.reconfigure(
+            snipSource ? EditorState.languageData.of(() => [{ autocomplete: snipSource }]) : []
+          ),
+          extensionLangDataCompartment.reconfigure(buildExtensionLanguageData(activeFile, extensionState)),
+          extensionDecorationsCompartment.reconfigure(buildExtensionDecorations(extensionState?.decorations || [])),
+          extensionKeymapsCompartment.reconfigure(buildExtensionKeymaps(extensionState, onRunExtensionCommand))
+        ]
+      })
+    } catch (err) {
+      console.warn('[Editor] Failed reconfiguring extension compartments:', err)
+    }
+
     const fontName = editorPrefs.fontFamily || 'JetBrains Mono'
     ensureGoogleFontLoaded(fontName).finally(() => {
       if (!cancelled && viewRef.current) {
@@ -2338,7 +2436,7 @@ export default function Editor({
     return () => {
       cancelled = true
     }
-  }, [theme, editorPrefs, currentUserColor, activeFile, readOnly, isStopped])
+  }, [theme, editorPrefs, currentUserColor, activeFile, readOnly, isStopped, extensionState, previewTheme, onRunExtensionCommand])
 
   // Broadcast local caret and pointer style/color over awareness
   useEffect(() => {

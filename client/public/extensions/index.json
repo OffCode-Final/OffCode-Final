@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "description": "Curated index of OffCode-native sandboxed extensions with integrity hashes.",
+  "extensions": [
+    {
+      "id": "offcode.prettier-lite",
+      "name": "Prettier Lite Formatter",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Formatters",
+      "permissions": ["editor:read", "editor:edit", "commands:register", "statusbar:write"],
+      "sha256": "curated-builtin"
+    },
+    {
+      "id": "offcode.vim-keybindings",
+      "name": "Vim Keybindings (Essential)",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Keymaps",
+      "permissions": ["commands:register", "statusbar:write"],
+      "sha256": "curated-builtin"
+    },
+    {
+      "id": "offcode.emmet-expand",
+      "name": "Emmet HTML Expander",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Snippets",
+      "permissions": ["editor:read", "editor:edit", "commands:register", "statusbar:write"],
+      "sha256": "curated-builtin"
+    },
+    {
+      "id": "offcode.todo-highlighter",
+      "name": "TODO & FIXME Highlighter",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Other",
+      "permissions": ["editor:read", "decorations:write", "statusbar:write", "commands:register"],
+      "sha256": "curated-builtin"
+    },
+    {
+      "id": "offcode.theme-tokyo-night",
+      "name": "Tokyo Night Theme",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Themes",
+      "permissions": [],
+      "sha256": "curated-builtin"
+    },
+    {
+      "id": "offcode.theme-catppuccin-mocha",
+      "name": "Catppuccin Mocha Theme",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Themes",
+      "permissions": [],
+      "sha256": "curated-builtin"
+    },
+    {
+      "id": "offcode.theme-solarized-light",
+      "name": "Solarized Light Theme",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Themes",
+      "permissions": [],
+      "sha256": "curated-builtin"
+    },
+    {
+      "id": "offcode.python-snippets-pro",
+      "name": "Multi-Language Snippets Pack",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "Snippets",
+      "permissions": [],
+      "sha256": "curated-builtin"
+    }
+  ]
+}
