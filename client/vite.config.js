@@ -32,7 +32,23 @@ export default defineConfig({
         navigateFallbackDenylist: [/^\/health/, /^\/rooms/, /^\/api/],
         runtimeCaching: [
           {
-            // Never cache health checks, rooms or API routes
+            // Cache proxied extension icons & screenshots for offline use
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/api/extensions/icon') || url.pathname.startsWith('/api/extensions/image'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'offcode-extension-media',
+              expiration: {
+                maxEntries: 250,
+                maxAgeSeconds: 60 * 60 * 24 * 14
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          },
+          {
+            // Never cache health checks, rooms or remaining API routes
             urlPattern: /^\/(health|rooms|api)(\/.*)?$/,
             handler: 'NetworkOnly'
           }

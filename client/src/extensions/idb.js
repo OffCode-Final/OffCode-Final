@@ -9,12 +9,14 @@
  */
 
 const DB_NAME = 'offcode-extensions'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const EXT_STORE = 'extensions'
 const PREF_STORE = 'preferences'
+const ICON_STORE = 'icons'
 
 const memoryExtensions = new Map()
 const memoryPrefs = new Map()
+const memoryIcons = new Map()
 
 function hasIndexedDb() {
   return typeof indexedDB !== 'undefined' && indexedDB !== null
@@ -31,6 +33,9 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains(PREF_STORE)) {
         db.createObjectStore(PREF_STORE, { keyPath: 'key' })
+      }
+      if (!db.objectStoreNames.contains(ICON_STORE)) {
+        db.createObjectStore(ICON_STORE, { keyPath: 'id' })
       }
     }
     req.onsuccess = () => resolve(req.result)
@@ -141,7 +146,39 @@ export async function setExtensionPref(key, value) {
   }
 }
 
+export async function getCachedIcon(id) {
+  if (!id) return null
+  const db = await openDb()
+  if (!db) {
+    return memoryIcons.get(id) || null
+  }
+  try {
+    const tx = db.transaction(ICON_STORE, 'readonly')
+    const row = await idbReq(tx.objectStore(ICON_STORE).get(id))
+    return row?.dataUrl || null
+  } finally {
+    db.close()
+  }
+}
+
+export async function saveCachedIcon(id, dataUrl) {
+  if (!id || !dataUrl || !String(dataUrl).startsWith('data:image/')) return null
+  const db = await openDb()
+  if (!db) {
+    memoryIcons.set(id, dataUrl)
+    return dataUrl
+  }
+  try {
+    const tx = db.transaction(ICON_STORE, 'readwrite')
+    await idbReq(tx.objectStore(ICON_STORE).put({ id, dataUrl, cachedAt: Date.now() }))
+    return dataUrl
+  } finally {
+    db.close()
+  }
+}
+
 export function clearMemoryStoresForTest() {
   memoryExtensions.clear()
   memoryPrefs.clear()
+  memoryIcons.clear()
 }

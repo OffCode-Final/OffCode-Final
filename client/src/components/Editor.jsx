@@ -1458,6 +1458,52 @@ export default function Editor({
           }
         }
         return false
+      },
+      getSelectionText: () => {
+        const view = viewRef.current
+        if (!view || view.isDestroyed) return ''
+        const sel = view.state.selection.main
+        return sel.to > sel.from ? view.state.sliceDoc(sel.from, sel.to) : ''
+      },
+      applyAiSuggestion: (text) => {
+        const view = viewRef.current
+        if (!view || view.isDestroyed || readOnly || isStopped) return { ok: false, mode: 'disabled' }
+        const clean = normalizeLineEndings(String(text ?? ''))
+        const sel = view.state.selection.main
+        if (sel.to > sel.from) {
+          view.dispatch({
+            changes: { from: sel.from, to: sel.to, insert: clean },
+            selection: { anchor: sel.from + clean.length },
+            userEvent: 'input',
+            scrollIntoView: true
+          })
+          lastQuotedRangeRef.current = null
+          view.focus()
+          return { ok: true, mode: 'replaced-selection' }
+        }
+        const q = lastQuotedRangeRef.current
+        if (q && q.file === activeFile && q.to <= view.state.doc.length) {
+          const slice = view.state.sliceDoc(q.from, q.to)
+          if (slice === q.text) {
+            view.dispatch({
+              changes: { from: q.from, to: q.to, insert: clean },
+              selection: { anchor: q.from + clean.length },
+              userEvent: 'input',
+              scrollIntoView: true
+            })
+            lastQuotedRangeRef.current = null
+            view.focus()
+            return { ok: true, mode: 'replaced-quote' }
+          }
+        }
+        view.dispatch({
+          changes: { from: sel.head, to: sel.head, insert: clean },
+          selection: { anchor: sel.head + clean.length },
+          userEvent: 'input',
+          scrollIntoView: true
+        })
+        view.focus()
+        return { ok: true, mode: 'inserted-at-cursor' }
       }
     }
   }, [editorActionsRef, activeFile, readOnly, isStopped])

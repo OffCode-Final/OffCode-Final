@@ -276,6 +276,7 @@ function mapAiHttpError(status, errMsg = '') {
  */
 export async function streamChatWithGemini({
   apiKey,
+  model = GEMINI_MODEL,
   systemInstruction,
   contents,
   signal,
@@ -350,7 +351,8 @@ export async function streamChatWithGemini({
           signal: idle.controller.signal
         })
       } else {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
+        const targetModel = (model || GEMINI_MODEL).trim()
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`
         res = await fetch(url, {
           method: 'POST',
           headers: {
@@ -425,7 +427,8 @@ export async function streamChatWithGemini({
   let lastFinishReason = ''
 
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse`
+    const targetModel = (model || GEMINI_MODEL).trim()
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:streamGenerateContent?alt=sse`
     const res = await fetch(url, {
       method: 'POST',
       headers: {

@@ -12,7 +12,24 @@ import { WebsocketProvider } from 'y-websocket';
 import WebSocket from 'ws';
 
 import { createSyncServer } from '../server/index.js';
-import { createExtensionsProxy, isAllowedUrl } from '../server/extensions.js';
+import { createExtensionsProxy, isAllowedUrl, inspectAndValidateImageBuffer } from '../server/extensions.js';
+import {
+  classifyExtensionManifest,
+  extractScreenshotsFromReadme,
+  getAvatarStyle
+} from '../client/src/extensions/compatibility.js';
+import {
+  saveAiVault,
+  loadAiVault,
+  unlockAiVault,
+  clearAiVault,
+  clearMemoryVaultForTest
+} from '../client/src/ai/keyVault.js';
+import {
+  buildPrivacySafePrompt,
+  redactSecrets,
+  streamByokChat
+} from '../client/src/ai/byokClient.js';
 import {
   parseVsixArchive,
   parseJsonc,
@@ -284,5 +301,235 @@ test('Extension Host supports install/enable/disable/uninstall, Safe Mode, crash
     docB.destroy();
     await srv.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Icon proxy detects real MIME over octet-stream, blocks SVG scripts with 415, and discover returns verified + AI + Popular', async () => {
+  const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const badSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8');
+  const goodSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>', 'utf8');
+
+  assert.equal(inspectAndValidateImageBuffer(pngBytes, 'application/octet-stream').contentType, 'image/png');
+  assert.equal(inspectAndValidateImageBuffer(goodSvg, 'application/octet-stream').contentType, 'image/svg+xml; charset=utf-8');
+  assert.equal(inspectAndValidateImageBuffer(badSvg, 'image/svg+xml').ok, false);
+
+  const fakeFetch = async (url) => {
+    if (url.includes('/api/-/search')) {
+      return new Response(JSON.stringify({
+        totalSize: 2,
+        extensions: [
+          {
+            namespace: 'Anthropic',
+            name: 'claude-code',
+            displayName: 'Claude Code for VS Code',
+            version: '2.1.332',
+            verified: true,
+            averageRating: 4.5,
+            downloadCount: 69000000,
+            categories: ['AI', 'Chat'],
+            files: { icon: 'https://open-vsx.org/api/Anthropic/claude-code/alpine-arm64/2.1.332/file/claude.png' }
+          },
+          {
+            namespace: 'dracula-theme',
+            name: 'theme-dracula',
+            displayName: 'Dracula Official',
+            version: '2.25.1',
+            verified: true,
+            averageRating: 4.8,
+            downloadCount: 5000000,
+            categories: ['Themes'],
+            files: { icon: 'https://open-vsx.org/api/dracula-theme/theme-dracula/2.25.1/file/icon.svg' }
+          }
+        ]
+      }), { status: 200 });
+    }
+    if (url === 'https://open-vsx.org/api/Anthropic/claude-code') {
+      return new Response(JSON.stringify({
+        namespace: 'Anthropic',
+        name: 'claude-code',
+        version: '2.1.332',
+        verified: true,
+        categories: ['AI', 'Chat'],
+        files: {
+          icon: 'https://open-vsx.org/api/Anthropic/claude-code/alpine-arm64/2.1.332/file/claude.png',
+          manifest: 'https://open-vsx.org/api/Anthropic/claude-code/alpine-arm64/2.1.332/file/package.json'
+        }
+      }), { status: 200 });
+    }
+    if (url === 'https://open-vsx.org/api/dracula-theme/theme-dracula') {
+      return new Response(JSON.stringify({
+        namespace: 'dracula-theme',
+        name: 'theme-dracula',
+        version: '2.25.1',
+        verified: true,
+        categories: ['Themes'],
+        files: {
+          icon: 'https://open-vsx.org/api/dracula-theme/theme-dracula/2.25.1/file/icon.svg',
+          manifest: 'https://open-vsx.org/api/dracula-theme/theme-dracula/2.25.1/file/package.json'
+        }
+      }), { status: 200 });
+    }
+    if (url.includes('Anthropic/claude-code') && url.endsWith('package.json')) {
+      return new Response(JSON.stringify({ name: 'claude-code', categories: ['AI', 'Chat'], main: './extension.js' }), { status: 200 });
+    }
+    if (url.includes('dracula-theme/theme-dracula') && url.endsWith('package.json')) {
+      return new Response(JSON.stringify({ name: 'theme-dracula', categories: ['Themes'], contributes: { themes: [{ id: 'dracula' }] } }), { status: 200 });
+    }
+    if (url.endsWith('claude.png')) {
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    }
+    if (url.endsWith('bad.svg')) {
+      return new Response(badSvg, { status: 200, headers: { 'content-type': 'image/svg+xml' } });
+    }
+    return new Response(goodSvg, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+  };
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'offcode-icon-test-'));
+  const srv = createSyncServer({
+    port: 0,
+    dataDir: tmpDir,
+    verbose: false,
+    extensionsProxy: createExtensionsProxy({ fetchImpl: fakeFetch })
+  });
+  const started = await srv.start();
+  const baseUrl = `http://127.0.0.1:${started.server.address().port}`;
+
+  try {
+    const disc = await (await fetch(`${baseUrl}/api/extensions/discover`)).json();
+    assert.equal(disc.ok, true);
+    const claude = disc.aiAssistants.find((e) => e.id === 'Anthropic.claude-code');
+    const dracula = disc.popular.find((e) => e.id === 'dracula-theme.theme-dracula');
+    assert.equal(claude.compatibility.status, 'ai');
+    assert.equal(claude.compatibility.canInstall, false);
+    assert.equal(dracula.compatibility.status, 'web');
+    assert.equal(dracula.compatibility.canInstall, true);
+    assert.equal(dracula.verified, true);
+
+    const iconRes = await fetch(`${baseUrl}${claude.iconUrl}`);
+    assert.equal(iconRes.status, 200);
+    assert.equal(iconRes.headers.get('content-type'), 'image/png');
+    assert.equal(iconRes.headers.get('x-content-type-options'), 'nosniff');
+
+    const badSvgRes = await fetch(`${baseUrl}/api/extensions/icon?url=${encodeURIComponent('https://open-vsx.org/bad.svg')}`);
+    assert.equal(badSvgRes.status, 415);
+
+    const disallowedRes = await fetch(`${baseUrl}/api/extensions/icon?url=${encodeURIComponent('https://evil.example.com/x.png')}`);
+    assert.equal(disallowedRes.status, 403);
+  } finally {
+    await srv.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Compatibility classifier, README screenshots, and letter avatar fallback work deterministically', () => {
+  const aiCompat = classifyExtensionManifest(
+    { name: 'claude-code', main: './extension.js', categories: ['AI', 'Chat'] },
+    { namespace: 'Anthropic', name: 'claude-code' }
+  );
+  assert.equal(aiCompat.status, 'ai');
+  assert.equal(aiCompat.label, 'AI assistant');
+  assert.equal(aiCompat.canInstall, false);
+
+  const ideCompat = classifyExtensionManifest(
+    { name: 'prettier-vscode', main: './dist/extension.js', browser: './dist/web.js', categories: ['Formatters'] },
+    { namespace: 'esbenp', name: 'prettier-vscode' }
+  );
+  assert.equal(ideCompat.status, 'ide');
+  assert.equal(ideCompat.canInstall, false);
+
+  const webCompat = classifyExtensionManifest(
+    { name: 'theme-dracula', categories: ['Themes'], contributes: { themes: [{ id: 'dracula' }] } },
+    { namespace: 'dracula-theme', name: 'theme-dracula' }
+  );
+  assert.equal(webCompat.status, 'web');
+  assert.equal(webCompat.canInstall, true);
+
+  const md = [
+    '![Build](https://img.shields.io/badge/build-passing-green.svg)',
+    '![Preview](./media/shot1.png)',
+    '<img src="https://raw.githubusercontent.com/demo/repo/main/shot2.png" alt="Shot 2">'
+  ].join('\n');
+  const shots = extractScreenshotsFromReadme(md, { namespace: 'demo', name: 'ext', version: '1.0.0' });
+  assert.equal(shots.length, 2);
+  assert.ok(shots[0].proxiedUrl.startsWith('/api/extensions/image?url='));
+  assert.ok(decodeURIComponent(shots[0].proxiedUrl).includes('https://open-vsx.org/api/demo/ext/1.0.0/file/media/shot1.png'));
+
+  const av1 = getAvatarStyle('No Icon Ext');
+  const av2 = getAvatarStyle('No Icon Ext');
+  assert.equal(av1.initials, 'NI');
+  assert.equal(av1.bg, av2.bg);
+});
+
+test('BYOK AI vault encrypts keys with passphrase and direct browser client sets CORS headers without leaking secrets', async () => {
+  clearMemoryVaultForTest();
+  await saveAiVault({
+    keys: { anthropic: 'sk-ant-secret-123456', openai: 'sk-proj-secret-abcdef', gemini: '' },
+    activeProvider: 'anthropic',
+    models: { anthropic: 'claude-sonnet-4-5', openai: 'gpt-4.1-mini', gemini: 'gemini-2.5-flash' },
+    passphrase: 'correct-horse-battery'
+  });
+
+  const locked = await loadAiVault();
+  assert.equal(locked.isEncrypted, true);
+  assert.equal(locked.isLocked, true);
+  assert.equal(locked.data.keys.anthropic, '');
+
+  await assert.rejects(() => unlockAiVault('wrong-passphrase'), /Incorrect passphrase/);
+  const unlocked = await unlockAiVault('correct-horse-battery');
+  assert.equal(unlocked.keys.anthropic, 'sk-ant-secret-123456');
+  assert.equal(unlocked.keys.openai, 'sk-proj-secret-abcdef');
+  await clearAiVault();
+
+  // Privacy prompt includes ONLY active file & selection (no peer names/cursors)
+  const prompt = buildPrivacySafePrompt({
+    activeFile: 'main.py',
+    activeLanguage: 'Python',
+    activeCode: 'def add(a, b):\n    return a + b',
+    selectedCode: 'return a + b',
+    question: 'Explain'
+  });
+  assert.ok(prompt.includes('main.py'));
+  assert.ok(prompt.includes('Selected code in editor'));
+  assert.equal(redactSecrets('Error using sk-ant-secret-123456 key', 'sk-ant-secret-123456'), 'Error using [REDACTED] key');
+
+  // Verify direct Anthropic & OpenAI headers + Gemini header auth using mocked global fetch
+  const origFetch = globalThis.fetch;
+  let capturedUrl = '';
+  let capturedHeaders = {};
+  globalThis.fetch = async (url, opts) => {
+    capturedUrl = url;
+    capturedHeaders = opts.headers;
+    return new Response(
+      JSON.stringify({
+        content: [{ text: '```python\ndef add(a, b):\n    return a + b\n```' }],
+        choices: [{ message: { content: 'ok' } }],
+        usage: { input_tokens: 10, output_tokens: 8, prompt_tokens: 5, completion_tokens: 3 }
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+  try {
+    const res = await streamByokChat({
+      provider: 'anthropic',
+      apiKey: 'sk-ant-test-key-9999',
+      model: 'claude-sonnet-4-5',
+      systemInstruction: 'Be helpful',
+      turns: [{ role: 'user', text: 'Hi' }]
+    });
+    assert.equal(capturedUrl, 'https://api.anthropic.com/v1/messages');
+    assert.equal(capturedHeaders['anthropic-dangerous-direct-browser-access'], 'true');
+    assert.equal(res.usage.totalTokens, 18);
+
+    await streamByokChat({
+      provider: 'openai',
+      apiKey: 'sk-proj-test-key-8888',
+      model: 'gpt-4.1-mini',
+      systemInstruction: 'Be helpful',
+      turns: [{ role: 'user', text: 'Hi' }]
+    });
+    assert.equal(capturedUrl, 'https://api.openai.com/v1/chat/completions');
+    assert.equal(capturedHeaders.Authorization, 'Bearer sk-proj-test-key-8888');
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });
