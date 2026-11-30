@@ -1,9 +1,11 @@
-import { Files, Puzzle, ShieldAlert } from 'lucide-react'
+import { Files, Puzzle, ShieldAlert, Sparkles } from 'lucide-react'
 
 export default function ActivityBar({
   activeView = 'explorer', // 'explorer' | 'extensions'
   isSidebarCollapsed = false,
   onSelectView,
+  isAiChatOpen = false,
+  onToggleAiChat,
   updatesCount = 0,
   recommendedCount = 0,
   safeMode = false
@@ -52,6 +54,19 @@ export default function ActivityBar({
           </span>
         ) : null}
       </button>
+
+      {onToggleAiChat && (
+        <button
+          type="button"
+          className={`activity-bar-btn ${isAiChatOpen ? 'active' : ''}`}
+          onClick={onToggleAiChat}
+          aria-label="OffCode AI Assistant"
+          aria-pressed={isAiChatOpen}
+          title="OffCode AI Assistant (Claude / OpenAI / Gemini BYOK)"
+        >
+          <Sparkles size={19} strokeWidth={1.75} />
+        </button>
+      )}
     </nav>
   )
 }

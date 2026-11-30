@@ -41,6 +41,7 @@ import { improveCodeWithGemini } from './ai/gemini'
 import AiKeyModal from './components/AiKeyModal'
 import AiReviewModal from './components/AiReviewModal'
 import AiChatPanel from './components/AiChatPanel'
+import { loadAiVault, saveAiVault, unlockAiVault, clearAiVault } from './ai/keyVault'
 import { loadAiUsage, addUsageSample, resetAiUsage } from './utils/aiStorage'
 import { DEFAULT_PREFS } from './components/CustomizePopover'
 import { runRemoteCode, isOnlineLanguage } from './run/remote.js'
@@ -178,7 +179,8 @@ export default function App() {
     }
   })
 
-  // AI Assist State
+  // AI Assist State (BYOK IndexedDB Vault + legacy Gemini inline compatibility)
+  const [aiVaultState, setAiVaultState] = useState(null)
   const [aiKey, setAiKey] = useState(() => {
     try {
       return window.localStorage.getItem('offcode-gemini-key') || ''
@@ -186,6 +188,22 @@ export default function App() {
       return ''
     }
   })
+
+  useEffect(() => {
+    let cancelled = false
+    loadAiVault()
+      .then((state) => {
+        if (cancelled) return
+        setAiVaultState(state)
+        const activeP = state?.data?.activeProvider || 'gemini'
+        const activeK = state?.data?.keys?.[activeP] || state?.data?.keys?.gemini || ''
+        if (activeK) setAiKey(activeK)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const [isAiKeyModalOpen, setIsAiKeyModalOpen] = useState(false)
   const [pendingAiImprove, setPendingAiImprove] = useState(null)
   const [isAiReviewOpen, setIsAiReviewOpen] = useState(false)
@@ -1364,7 +1382,7 @@ export default function App() {
       window.localStorage.setItem('offcode-gemini-key', newKey)
     } catch (_) {}
     setAiKey(newKey)
-    showToast('Gemini API key saved', 'success')
+    showToast('AI API key saved locally', 'success')
 
     if (pendingAiImprove) {
       const target = pendingAiImprove
@@ -1372,6 +1390,58 @@ export default function App() {
       executeAiImprovement(newKey, target)
     }
   }, [pendingAiImprove, showToast, executeAiImprovement])
+
+  const handleSaveVault = useCallback(async ({ keys, activeProvider, models, passphrase }) => {
+    const savedState = await saveAiVault({ keys, activeProvider, models, passphrase })
+    setAiVaultState(savedState)
+    const activeK = savedState.data.keys?.[savedState.data.activeProvider] || savedState.data.keys?.gemini || ''
+    setAiKey(activeK)
+    showToast(
+      savedState.isEncrypted
+        ? 'API keys encrypted with passphrase in browser IndexedDB'
+        : 'API keys saved locally in browser IndexedDB',
+      'success'
+    )
+  }, [showToast])
+
+  const handleUnlockVault = useCallback(async (passphrase) => {
+    const data = await unlockAiVault(passphrase)
+    const unlockedState = { hasRecord: true, isEncrypted: true, isLocked: false, data }
+    setAiVaultState(unlockedState)
+    const activeK = data.keys?.[data.activeProvider] || data.keys?.gemini || ''
+    setAiKey(activeK)
+    showToast('API keys unlocked for this session', 'success')
+    return data
+  }, [showToast])
+
+  const handleClearVault = useCallback(async () => {
+    await clearAiVault()
+    const fresh = await loadAiVault()
+    setAiVaultState(fresh)
+    setAiKey('')
+    showToast('Cleared all saved API keys from this browser', 'info')
+  }, [showToast])
+
+  const handleSelectAiProvider = useCallback((nextProvider) => {
+    setAiVaultState((prev) => {
+      const base = prev || { hasRecord: false, isEncrypted: false, isLocked: false, data: { activeProvider: 'anthropic', models: {}, keys: {} } }
+      const next = {
+        ...base,
+        data: {
+          ...base.data,
+          activeProvider: nextProvider
+        }
+      }
+      if (!base.isLocked) {
+        saveAiVault({
+          keys: next.data.keys,
+          activeProvider: nextProvider,
+          models: next.data.models
+        }).catch(() => {})
+      }
+      return next
+    })
+  }, [])
 
   const handleRemoveAiKey = useCallback(() => {
     try {
@@ -2668,6 +2738,8 @@ export default function App() {
             activeView={sidebarView}
             isSidebarCollapsed={layout.sidebarCollapsed}
             safeMode={Boolean(extensionState?.safeMode)}
+            isAiChatOpen={isAiChatOpen}
+            onToggleAiChat={() => setIsAiChatOpen((prev) => !prev)}
             recommendedCount={
               recommendedExtensions.filter(
                 (r) =>
@@ -2709,6 +2781,7 @@ export default function App() {
                   onClearPreviewTheme={() => setPreviewExtensionTheme(null)}
                   onShowToast={showToast}
                   onRunCommand={handleRunExtensionCommand}
+                  onOpenAiAssistant={() => setIsAiChatOpen(true)}
                 />
               </Suspense>
             ) : (
@@ -2881,6 +2954,8 @@ export default function App() {
           isOpen={isAiChatOpen}
           onClose={() => setIsAiChatOpen(false)}
           apiKey={aiKey}
+          vaultState={aiVaultState}
+          onSelectProvider={handleSelectAiProvider}
           onOpenKeyModal={() => setIsAiKeyModalOpen(true)}
           isOffline={status === 'offline'}
           isStopped={isCurrentUserStopped}
@@ -2938,7 +3013,7 @@ export default function App() {
         fileName={activeFile}
       />
 
-      {/* Gemini AI Key Modal */}
+      {/* AI Assistant BYOK Key Vault Modal */}
       <AiKeyModal
         isOpen={isAiKeyModalOpen}
         onClose={() => {
@@ -2947,6 +3022,10 @@ export default function App() {
         }}
         onSaveKey={handleSaveAiKey}
         initialKey={aiKey}
+        vaultState={aiVaultState}
+        onSaveVault={handleSaveVault}
+        onUnlockVault={handleUnlockVault}
+        onClearVault={handleClearVault}
       />
 
       {/* Gemini AI Review & Diff Modal */}

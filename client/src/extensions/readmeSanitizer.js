@@ -3,12 +3,13 @@
  *
  * - Converts Markdown via marked.
  * - Sanitizes HTML via DOMPurify.
- * - Blocks scripts, iframes, objects, inline event handlers, and unproxied remote images
- *   (only data:image/ and same-origin /api/extensions/ URLs are permitted in <img>).
+ * - Blocks scripts, iframes, objects, inline event handlers, and unsafe URLs.
+ * - Rewrites allowlisted extension README / screenshot images to the same-origin proxy (/api/extensions/image?url=...).
  */
 
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { resolveReadmeAssetUrl } from './compatibility.js'
 
 function isAllowedImageSrc(src) {
   if (!src || typeof src !== 'string') return false
@@ -26,7 +27,7 @@ function isAllowedImageSrc(src) {
   return false
 }
 
-export function renderSanitizedReadme(markdown) {
+export function renderSanitizedReadme(markdown, ctx = {}) {
   const rawMd = String(markdown || '').trim()
   if (!rawMd) return ''
 
@@ -36,7 +37,6 @@ export function renderSanitizedReadme(markdown) {
   })
 
   if (typeof window === 'undefined' || !DOMPurify || typeof DOMPurify.sanitize !== 'function') {
-    // Fallback text escape for SSR/Node environments without DOM
     return rawHtml.replace(/<script[\s\S]*?<\/script>/gi, '')
   }
 
@@ -52,7 +52,18 @@ export function renderSanitizedReadme(markdown) {
       const doc = new DOMParser().parseFromString(clean, 'text/html')
       for (const img of Array.from(doc.querySelectorAll('img'))) {
         const src = img.getAttribute('src') || ''
-        if (!isAllowedImageSrc(src)) {
+        if (isAllowedImageSrc(src)) {
+          img.setAttribute('loading', 'lazy')
+          img.setAttribute('decoding', 'async')
+          continue
+        }
+
+        const resolved = resolveReadmeAssetUrl(src, ctx)
+        if (resolved && !resolved.startsWith('data:')) {
+          img.setAttribute('src', `/api/extensions/image?url=${encodeURIComponent(resolved)}`)
+          img.setAttribute('loading', 'lazy')
+          img.setAttribute('decoding', 'async')
+        } else {
           const alt = img.getAttribute('alt') || 'External image blocked'
           const badge = doc.createElement('span')
           badge.className = 'ext-blocked-img-note'

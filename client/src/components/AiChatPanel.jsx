@@ -14,9 +14,17 @@ import {
   BarChart2,
   ChevronDown,
   CornerDownLeft,
-  Replace
+  Replace,
+  CheckCheck,
+  Lock,
+  WifiOff
 } from 'lucide-react'
-import { streamChatWithGemini, buildChatFileContext } from '../ai/gemini'
+import {
+  PROVIDER_CATALOG,
+  streamByokChat,
+  buildPrivacySafePrompt,
+  redactSecrets
+} from '../ai/byokClient'
 import {
   loadAiChats,
   saveAiChats,
@@ -26,12 +34,12 @@ import {
 const STARTER_CHIPS = [
   'Explain this code',
   'Find bugs',
-  'Add comments',
-  'Make it faster'
+  'Suggest improvements',
+  'Write tests'
 ]
 
 const SYSTEM_INSTRUCTION =
-  'You are a concise coding assistant inside a collaborative code editor. Use fenced code blocks with the language identifier (for example ```python or ```js). When changing quoted code, return the full replacement for that part.'
+  'You are OffCode AI Assistant, a concise coding assistant inside a collaborative code editor. Use fenced code blocks with the language identifier (for example ```python or ```js). Never invent collaborator info.'
 
 function createNewChatRecord() {
   return {
@@ -82,6 +90,7 @@ function CodeBlockCard({
   code,
   canEditEditor,
   disabledReason,
+  onApplySuggestion,
   onInsertAtCursor,
   onReplaceSelection
 }) {
@@ -102,12 +111,13 @@ function CodeBlockCard({
         <div className="ai-code-actions">
           <button
             type="button"
-            className="ai-code-btn"
-            onClick={handleCopy}
-            title="Copy code"
+            className="ai-code-btn primary"
+            disabled={!canEditEditor}
+            title={disabledReason || 'Apply suggestion (replaces selection or inserts at cursor as a local undoable edit)'}
+            onClick={() => onApplySuggestion && onApplySuggestion(code)}
           >
-            {copied ? <Check size={11} /> : <Copy size={11} />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
+            <CheckCheck size={11} />
+            <span>Apply suggestion</span>
           </button>
           <button
             type="button"
@@ -117,7 +127,7 @@ function CodeBlockCard({
             onClick={() => onInsertAtCursor && onInsertAtCursor(code)}
           >
             <CornerDownLeft size={11} />
-            <span>Insert at cursor</span>
+            <span>Insert</span>
           </button>
           <button
             type="button"
@@ -127,7 +137,16 @@ function CodeBlockCard({
             onClick={() => onReplaceSelection && onReplaceSelection(code)}
           >
             <Replace size={11} />
-            <span>Replace selection</span>
+            <span>Replace</span>
+          </button>
+          <button
+            type="button"
+            className="ai-code-btn"
+            onClick={handleCopy}
+            title="Copy code"
+          >
+            {copied ? <Check size={11} /> : <Copy size={11} />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
       </div>
@@ -140,7 +159,7 @@ function CodeBlockCard({
 
 function renderSafeMarkdown(
   rawText,
-  { canEditEditor, disabledReason, onInsertAtCursor, onReplaceSelection }
+  { canEditEditor, disabledReason, onApplySuggestion, onInsertAtCursor, onReplaceSelection }
 ) {
   const text = String(rawText || '')
   if (!text) return null
@@ -195,6 +214,7 @@ function renderSafeMarkdown(
           code={seg.code}
           canEditEditor={canEditEditor}
           disabledReason={disabledReason}
+          onApplySuggestion={onApplySuggestion}
           onInsertAtCursor={onInsertAtCursor}
           onReplaceSelection={onReplaceSelection}
         />
@@ -268,6 +288,8 @@ export default function AiChatPanel({
   isOpen,
   onClose,
   apiKey = '',
+  vaultState = null,
+  onSelectProvider,
   onOpenKeyModal,
   isOffline = false,
   isStopped = false,
@@ -275,7 +297,6 @@ export default function AiChatPanel({
   activeFile = null,
   activeCode = '',
   activeLanguage = '',
-  files = [],
   editorActionsRef,
   pendingQuote = null,
   onClearPendingQuote,
@@ -305,7 +326,11 @@ export default function AiChatPanel({
   const historyRef = useRef(null)
   const usageRef = useRef(null)
 
-  // Keep activeChatId aligned with chats list
+  const activeProvider = vaultState?.data?.activeProvider || (apiKey ? 'gemini' : 'anthropic')
+  const activeModel = vaultState?.data?.models?.[activeProvider] || PROVIDER_CATALOG[activeProvider]?.presetModels?.[0]
+  const resolvedProviderKey = (vaultState?.data?.keys?.[activeProvider] || (activeProvider === 'gemini' ? apiKey : '') || '').trim()
+  const isVaultLocked = Boolean(vaultState?.isEncrypted && vaultState?.isLocked)
+
   useEffect(() => {
     if (!chats.some((c) => c.id === activeChatId)) {
       if (chats.length > 0) {
@@ -335,14 +360,12 @@ export default function AiChatPanel({
     return () => document.removeEventListener('mousedown', handleOutside)
   }, [])
 
-  // Focus input when opened with a quote
   useEffect(() => {
     if (isOpen && pendingQuote && textareaRef.current) {
       textareaRef.current.focus()
     }
   }, [isOpen, pendingQuote])
 
-  // Auto-grow textarea height
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
@@ -387,53 +410,34 @@ export default function AiChatPanel({
     })
   }
 
-  const buildRequestContents = (priorMessages, nextUserMessageText, quoteToAttach) => {
+  const buildRequestTurns = (priorMessages, nextUserMessageText, quoteToAttach) => {
     const historyWindow = priorMessages
       .filter((m) => !m.error && m.text)
-      .slice(-20) // up to last 10 user/assistant turns
+      .slice(-20)
       .map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.text }]
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        text: m.text
       }))
 
-    const ctxLines = []
-    if (files.length > 0) {
-      ctxLines.push(`Open room files: ${files.join(', ')}`)
-    }
-    if (activeFile) {
-      ctxLines.push(`Active file: ${activeFile} (${activeLanguage || 'Plain Text'})`)
-    }
-    if (includeCurrentFile && activeFile && activeCode) {
-      const aroundLine =
-        quoteToAttach?.startLine ||
-        editorActionsRef?.current?.getCursorLine?.() ||
-        1
-      const sliced = buildChatFileContext(activeCode, aroundLine)
-      const note = sliced.truncated
-        ? ` (excerpt lines ${sliced.startLine}-${sliced.endLine})`
-        : ''
-      ctxLines.push(`Current file${note}:\n\`\`\`${activeLanguage || ''}\n${sliced.text}\n\`\`\``)
-    }
-    if (quoteToAttach) {
-      if (quoteToAttach.kind === 'error') {
-        ctxLines.push(
-          `Quoted error (${quoteToAttach.label}):\n\`\`\`\n${quoteToAttach.text}\n\`\`\``
-        )
-      } else {
-        const rangePart = quoteToAttach.startLine
-          ? ` (lines ${quoteToAttach.startLine}-${quoteToAttach.endLine})`
-          : ''
-        ctxLines.push(
-          `Quoted code from ${quoteToAttach.fileName}${rangePart}:\n\`\`\`\n${quoteToAttach.text}\n\`\`\``
-        )
-      }
-    }
+    const aroundLine =
+      quoteToAttach?.startLine ||
+      editorActionsRef?.current?.getCursorLine?.() ||
+      1
+    const selectedCode = editorActionsRef?.current?.getSelectionText?.() || ''
 
-    const userPrompt = ctxLines.length > 0
-      ? `${ctxLines.join('\n\n')}\n\nQuestion:\n${nextUserMessageText}`
-      : nextUserMessageText
+    // Strictly sends ONLY active file + user's own selection (never peers/cursors/chat!)
+    const userPrompt = buildPrivacySafePrompt({
+      activeFile,
+      activeLanguage,
+      activeCode,
+      aroundLine,
+      includeCurrentFile,
+      quote: quoteToAttach,
+      selectedCode,
+      question: nextUserMessageText
+    })
 
-    return [...historyWindow, { role: 'user', parts: [{ text: userPrompt }] }]
+    return [...historyWindow, { role: 'user', text: userPrompt }]
   }
 
   const executePrompt = async ({ text, quote = null, replaceMessages = null }) => {
@@ -458,6 +462,8 @@ export default function AiChatPanel({
     const assistantPlaceholder = {
       id: assistantMsgId,
       role: 'assistant',
+      provider: activeProvider,
+      model: activeModel,
       text: '',
       usage: null,
       error: null,
@@ -471,23 +477,32 @@ export default function AiChatPanel({
       messages: [...baseMessages, userMsg, assistantPlaceholder]
     }))
 
-    const resolvedKey = (apiKey || '').trim() || (() => {
-      try {
-        return (window.localStorage.getItem('offcode-gemini-key') || '').trim()
-      } catch (_) {
-        return ''
-      }
-    })()
-
-    if (!resolvedKey) {
+    if (isVaultLocked) {
       updateChatById(chatId, (c) => ({
         ...c,
         messages: c.messages.map((m) =>
           m.id === assistantMsgId
             ? {
                 ...m,
-                text: 'No Gemini API key configured yet.',
-                error: 'No Gemini API key configured yet.',
+                text: 'Your API key vault is locked. Click Unlock to decrypt it for this session.',
+                error: 'Vault locked',
+                isKeyError: true
+              }
+            : m
+        )
+      }))
+      return
+    }
+
+    if (!resolvedProviderKey) {
+      updateChatById(chatId, (c) => ({
+        ...c,
+        messages: c.messages.map((m) =>
+          m.id === assistantMsgId
+            ? {
+                ...m,
+                text: `No API key configured for ${PROVIDER_CATALOG[activeProvider]?.label || activeProvider}.`,
+                error: `Missing ${PROVIDER_CATALOG[activeProvider]?.label || activeProvider} key.`,
                 isKeyError: true
               }
             : m
@@ -503,7 +518,7 @@ export default function AiChatPanel({
           m.id === assistantMsgId
             ? {
                 ...m,
-                text: 'You are offline. Reconnect to the internet to ask the AI.',
+                text: 'You are offline. AI Assistant only works online.',
                 error: 'Offline'
               }
             : m
@@ -517,11 +532,13 @@ export default function AiChatPanel({
     setIsStreaming(true)
 
     try {
-      const contents = buildRequestContents(baseMessages, trimmed, quote)
-      const res = await streamChatWithGemini({
-        apiKey: resolvedKey,
+      const turns = buildRequestTurns(baseMessages, trimmed, quote)
+      const res = await streamByokChat({
+        provider: activeProvider,
+        apiKey: resolvedProviderKey,
+        model: activeModel,
         systemInstruction: SYSTEM_INSTRUCTION,
-        contents,
+        turns,
         signal: controller.signal,
         onChunk: (partial) => {
           updateChatById(chatId, (c) => ({
@@ -552,7 +569,8 @@ export default function AiChatPanel({
         })
       }
     } catch (err) {
-      const errMsg = err?.isAbort ? 'Generation stopped.' : (err?.message || 'AI request failed.')
+      const rawErr = err?.isAbort ? 'Generation stopped.' : (err?.message || 'AI request failed.')
+      const errMsg = redactSecrets(rawErr, resolvedProviderKey)
       updateChatById(chatId, (c) => ({
         ...c,
         messages: c.messages.map((m) =>
@@ -577,7 +595,7 @@ export default function AiChatPanel({
   const handleSend = () => {
     const trimmed = inputText.trim()
     if (!trimmed && !pendingQuote) return
-    const questionText = trimmed || 'Explain this.'
+    const questionText = trimmed || 'Explain this code.'
     const quoteToSend = pendingQuote || null
     setInputText('')
     if (quoteToSend && onClearPendingQuote) {
@@ -602,12 +620,24 @@ export default function AiChatPanel({
     })
   }
 
-  const canEditEditor = Boolean(activeFile && !readOnly && !isStopped && !isOffline)
+  const canEditEditor = Boolean(activeFile && !readOnly && !isStopped)
   let editorDisabledReason = ''
   if (!activeFile) editorDisabledReason = 'Open a file first'
   else if (isStopped) editorDisabledReason = 'Editing stopped by host'
   else if (readOnly) editorDisabledReason = 'Main file tab is read-only'
-  else if (isOffline) editorDisabledReason = 'AI code edits are disabled while offline'
+
+  const handleApplySuggestion = (code) => {
+    if (!canEditEditor || !editorActionsRef?.current?.applyAiSuggestion) return
+    const res = editorActionsRef.current.applyAiSuggestion(code)
+    if (res?.ok && onNotify) {
+      onNotify(
+        res.mode === 'inserted-at-cursor'
+          ? 'Applied suggestion at cursor (Ctrl+Z undoes only your edit)'
+          : 'Applied suggestion over selection (Ctrl+Z undoes only your edit)',
+        'success'
+      )
+    }
+  }
 
   const handleInsertAtCursor = (code) => {
     if (!canEditEditor || !editorActionsRef?.current?.insertAtCursor) return
@@ -653,7 +683,7 @@ export default function AiChatPanel({
   ]
 
   return (
-    <aside className="ai-chat-panel" aria-label="Private AI Assistant">
+    <aside className="ai-chat-panel" aria-label="OffCode AI Assistant">
       <div className="ai-chat-header">
         <div className="ai-chat-title-group">
           <Sparkles size={13} strokeWidth={1.75} />
@@ -661,6 +691,16 @@ export default function AiChatPanel({
         </div>
 
         <div className="ai-chat-header-actions">
+          <button
+            type="button"
+            className="btn-icon-bar"
+            onClick={onOpenKeyModal}
+            title={isVaultLocked ? 'Unlock encrypted API keys' : 'Configure API keys (Claude / OpenAI / Gemini)'}
+            aria-label="Manage AI API keys"
+          >
+            {isVaultLocked ? <Lock size={14} /> : <Key size={14} />}
+          </button>
+
           <button
             type="button"
             className="btn-icon-bar"
@@ -734,9 +774,7 @@ export default function AiChatPanel({
                   <button
                     type="button"
                     className="btn-flat btn-secondary btn-xs"
-                    onClick={() => {
-                      if (onResetUsage) onResetUsage()
-                    }}
+                    onClick={() => onResetUsage && onResetUsage()}
                   >
                     Reset usage
                   </button>
@@ -788,6 +826,33 @@ export default function AiChatPanel({
         </div>
       </div>
 
+      <div className="ai-disclaimer-banner" role="note">
+        OffCode AI Assistant is not the official Claude Code or Codex extension.
+      </div>
+
+      <div className="ai-provider-bar">
+        <select
+          className="ai-provider-select"
+          aria-label="Select AI Provider"
+          value={activeProvider}
+          onChange={(e) => onSelectProvider && onSelectProvider(e.target.value)}
+        >
+          <option value="anthropic">Claude (Anthropic)</option>
+          <option value="openai">OpenAI (GPT / Codex)</option>
+          <option value="gemini">Google Gemini</option>
+        </select>
+        <span className="ai-model-chip" title={activeModel}>
+          {activeModel}
+        </span>
+        <button
+          type="button"
+          className="btn-flat btn-secondary btn-xs"
+          onClick={onOpenKeyModal}
+        >
+          {isVaultLocked ? 'Unlock' : resolvedProviderKey ? 'Key ✓' : 'Add Key'}
+        </button>
+      </div>
+
       <div className="ai-context-bar">
         <label className="ai-include-label">
           <input
@@ -796,17 +861,28 @@ export default function AiChatPanel({
             onChange={(e) => setIncludeCurrentFile(e.target.checked)}
           />
           <span>
-            Include current file{activeFile ? ` (${activeFile.split('/').pop()})` : ''}
+            Open file{activeFile ? ` (${activeFile.split('/').pop()})` : ''} + selection
           </span>
         </label>
-        <span className="ai-private-badge" title="Saved only in your browser">Private</span>
+        <span className="ai-private-badge" title="Your key & chats never touch OffCode servers or other users">
+          Browser BYOK
+        </span>
       </div>
+
+      {isOffline && (
+        <div className="ai-offline-notice">
+          <WifiOff size={13} />
+          <span>Offline — AI Assistant requires an internet connection.</span>
+        </div>
+      )}
 
       <div className="ai-chat-messages">
         {!activeChat?.messages?.length ? (
           <div className="ai-chat-empty">
-            <p className="ai-empty-heading">Private coding assistant</p>
-            <p className="ai-empty-sub">Chats stay on your device only. Select code to quote it.</p>
+            <p className="ai-empty-heading">Bring Your Own API Key</p>
+            <p className="ai-empty-sub">
+              Add your Claude, OpenAI, or Gemini key in this browser. Only the open file and your selection are sent directly to your provider.
+            </p>
             <div className="ai-starter-chips">
               {STARTER_CHIPS.map((chip) => (
                 <button
@@ -825,11 +901,7 @@ export default function AiChatPanel({
             <div key={msg.id} className={`ai-msg ai-msg-${msg.role}`}>
               {msg.role === 'user' ? (
                 <div className="ai-user-bubble">
-                  {msg.quote && (
-                    <div className="ai-msg-quote-tag">
-                      {msg.quote.label}
-                    </div>
-                  )}
+                  {msg.quote && <div className="ai-msg-quote-tag">{msg.quote.label}</div>}
                   <div className="ai-user-text">{msg.text}</div>
                 </div>
               ) : (
@@ -843,7 +915,7 @@ export default function AiChatPanel({
                         onClick={onOpenKeyModal}
                       >
                         <Key size={11} />
-                        <span>Add your Gemini key</span>
+                        <span>{isVaultLocked ? 'Unlock keys' : 'Add API key'}</span>
                       </button>
                     </div>
                   ) : msg.error && !msg.text ? (
@@ -853,6 +925,7 @@ export default function AiChatPanel({
                       {renderSafeMarkdown(msg.text, {
                         canEditEditor,
                         disabledReason: editorDisabledReason,
+                        onApplySuggestion: handleApplySuggestion,
                         onInsertAtCursor: handleInsertAtCursor,
                         onReplaceSelection: handleReplaceSelection
                       })}
@@ -941,9 +1014,9 @@ export default function AiChatPanel({
               }
             }}
             placeholder={
-              !apiKey
-                ? 'Ask AI (add Gemini key to send)...'
-                : 'Ask about this code... (Enter sends)'
+              !resolvedProviderKey
+                ? `Add ${PROVIDER_CATALOG[activeProvider]?.label || ''} key to ask AI...`
+                : 'Ask about this file or selection... (Enter sends)'
             }
           />
           {isStreaming ? (
@@ -970,7 +1043,7 @@ export default function AiChatPanel({
         </div>
 
         <div className="ai-usage-footer">
-          This chat: {formatTokenCount(chatUsage.total)} tokens (in {formatTokenCount(chatUsage.prompt)}, out {formatTokenCount(chatUsage.output)}){chatUsage.approx ? ' approx' : ''} | All AI use: {formatTokenCount(totalUsage.total)} tokens | {totalUsage.requests} request{totalUsage.requests === 1 ? '' : 's'}
+          This chat: {formatTokenCount(chatUsage.total)} tokens | All AI: {formatTokenCount(totalUsage.total)} tokens ({totalUsage.requests} req)
         </div>
       </div>
     </aside>

@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Search,
-  Puzzle,
   Download,
   Trash2,
   RefreshCw,
@@ -16,24 +15,124 @@ import {
   WifiOff,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Play,
-  Package
+  Package,
+  BadgeCheck,
+  ExternalLink,
+  Copy,
+  Check,
+  Star,
+  Bot,
+  Laptop,
+  Globe
 } from 'lucide-react'
 import {
   EXTENSION_CATEGORIES,
   searchOpenVsx,
+  discoverOpenVsx,
   fetchOpenVsxMeta,
   fetchOpenVsxReadme,
   getProxiedIconUrl,
+  fetchAndCacheIconDataUrl,
   downloadOpenVsxVsix,
   checkForOpenVsxUpdates
 } from '../extensions/openvsxClient'
+import { getCachedIcon } from '../extensions/idb'
+import {
+  classifyExtensionManifest,
+  extractScreenshotsFromReadme,
+  getAvatarStyle,
+  formatDownloadCount
+} from '../extensions/compatibility'
 import { parseVsixInWorker } from '../extensions/vsixClient'
 import { BUILTIN_NATIVE_EXTENSIONS, validateNativeManifest, sha256Hex } from '../extensions/nativeCatalog'
 import { extractPreviewPalette } from '../extensions/themeConverter'
 import { renderSanitizedReadme } from '../extensions/readmeSanitizer'
+import { copyToClipboard } from '../utils/helpers'
 
-const PAGE_SIZE = 12
+const PAGE_SIZE = 20
+
+function ExtensionIcon({ ext, isOffline = false, size = 32 }) {
+  const [cachedDataUrl, setCachedDataUrl] = useState(ext?.cachedIconDataUrl || null)
+  const [imgFailed, setImgFailed] = useState(false)
+
+  useEffect(() => {
+    setImgFailed(false)
+    setCachedDataUrl(ext?.cachedIconDataUrl || null)
+    let cancelled = false
+    if (!ext?.cachedIconDataUrl && ext?.id) {
+      getCachedIcon(ext.id)
+        .then((hit) => {
+          if (!cancelled && hit) setCachedDataUrl(hit)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [ext?.id, ext?.version, ext?.cachedIconDataUrl])
+
+  const proxiedSrc =
+    cachedDataUrl ||
+    (!isOffline && (ext?.iconUrl || (ext?.hasIcon !== false && ext?.namespace && ext?.name && ext?.version))
+      ? getProxiedIconUrl(ext.namespace, ext.name, ext.version, ext.iconUrl)
+      : null)
+
+  const avatar = getAvatarStyle(ext?.displayName || ext?.name || ext?.id || 'EX')
+
+  return (
+    <div
+      className={`ext-icon-box ${size >= 40 ? 'large' : ''} ${ext?.source === 'native' ? 'native' : ''}`}
+      style={{ width: size, height: size, minWidth: size, minHeight: size }}
+    >
+      {proxiedSrc && !imgFailed ? (
+        <img
+          src={proxiedSrc}
+          alt=""
+          width={size}
+          height={size}
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgFailed(true)}
+        />
+      ) : (
+        <span
+          className="ext-letter-avatar"
+          style={{ backgroundColor: avatar.bg, color: avatar.fg }}
+          aria-hidden="true"
+        >
+          {avatar.initials}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function getEffectiveCompatibility(item, installedRecord) {
+  if (installedRecord || item?.source === 'native') {
+    return {
+      status: 'web',
+      label: 'Works on web',
+      badgeVariant: 'web',
+      canInstall: true,
+      reason: 'Runs inside OffCode in your browser with zero server execution.'
+    }
+  }
+  if (item?.compatibility && item.compatibility.status) {
+    return item.compatibility
+  }
+  if (item?.manifest || item?.categories) {
+    return classifyExtensionManifest(item.manifest || null, item)
+  }
+  return {
+    status: 'unverified',
+    label: 'Inspect details',
+    badgeVariant: 'unverified',
+    canInstall: false,
+    reason: 'Open extension details to inspect package.json compatibility.'
+  }
+}
 
 export default function ExtensionsPanel({
   extState,
@@ -47,18 +146,22 @@ export default function ExtensionsPanel({
   onPreviewTheme,
   onClearPreviewTheme,
   onShowToast,
-  onRunCommand
+  onRunCommand,
+  onOpenAiAssistant
 }) {
-  const [activeTab, setActiveTab] = useState('installed') // 'installed' | 'browse' | 'updates'
+  const installed = extState?.installed || []
+  const [activeTab, setActiveTab] = useState(() => (installed.length > 0 ? 'installed' : 'browse'))
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('All')
   const [sort, setSort] = useState('relevance')
   const [offset, setOffset] = useState(0)
 
+  const [discoverData, setDiscoverData] = useState(null)
   const [browseResults, setBrowseResults] = useState([])
   const [browseTotal, setBrowseTotal] = useState(0)
   const [browseLoading, setBrowseLoading] = useState(false)
   const [browseError, setBrowseError] = useState('')
+  const [showBuiltins, setShowBuiltins] = useState(false)
 
   const [updatesMap, setUpdatesMap] = useState({})
   const [checkingUpdates, setCheckingUpdates] = useState(false)
@@ -66,19 +169,20 @@ export default function ExtensionsPanel({
   const [selectedExt, setSelectedExt] = useState(null)
   const [detailsLoading, setDetailsLoading] = useState(false)
   const [detailsReadme, setDetailsReadme] = useState('')
+  const [brokenScreenshots, setBrokenScreenshots] = useState({})
+  const [copiedLinkId, setCopiedLinkId] = useState(null)
   const [busyId, setBusyId] = useState(null)
 
   const [pendingPermissionPrompt, setPendingPermissionPrompt] = useState(null)
   const [pendingFileWarning, setPendingFileWarning] = useState(null)
   const fileInputRef = useRef(null)
 
-  const installed = extState?.installed || []
   const safeMode = Boolean(extState?.safeMode)
   const activeThemeSelection = extState?.activeThemeSelection || null
-
   const installedById = new Map(installed.map((e) => [e.id, e]))
 
-  // Load Open VSX browse results when on Browse tab
+  const isDiscoverView = activeTab === 'browse' && !query.trim() && category === 'All' && offset === 0
+
   const loadBrowse = useCallback(async (opts = {}) => {
     const q = opts.query ?? query
     const cat = opts.category ?? category
@@ -88,24 +192,34 @@ export default function ExtensionsPanel({
     if (isOffline) {
       setBrowseError('You are offline. Browsing Open VSX requires internet; installed extensions still work offline.')
       setBrowseResults([])
+      setDiscoverData(null)
       return
     }
 
     setBrowseLoading(true)
     setBrowseError('')
     try {
-      const data = await searchOpenVsx({
-        query: q,
-        category: cat,
-        sort: srt,
-        offset: off,
-        size: PAGE_SIZE
-      })
-      setBrowseResults(data.extensions || [])
-      setBrowseTotal(data.totalSize || 0)
+      if (!q.trim() && cat === 'All' && off === 0 && srt === 'relevance') {
+        const disc = await discoverOpenVsx()
+        setDiscoverData(disc)
+        setBrowseResults(disc.popular || [])
+        setBrowseTotal(disc.totalSize || (disc.popular?.length || 0))
+      } else {
+        setDiscoverData(null)
+        const data = await searchOpenVsx({
+          query: q,
+          category: cat,
+          sort: srt,
+          offset: off,
+          size: PAGE_SIZE
+        })
+        setBrowseResults(data.extensions || [])
+        setBrowseTotal(data.totalSize || 0)
+      }
     } catch (err) {
       setBrowseError(err?.message || 'Failed to load extensions from Open VSX.')
       setBrowseResults([])
+      setDiscoverData(null)
     } finally {
       setBrowseLoading(false)
     }
@@ -115,7 +229,7 @@ export default function ExtensionsPanel({
     if (activeTab !== 'browse') return
     const timer = setTimeout(() => {
       loadBrowse()
-    }, 220)
+    }, 200)
     return () => clearTimeout(timer)
   }, [activeTab, query, category, sort, offset, loadBrowse])
 
@@ -139,6 +253,7 @@ export default function ExtensionsPanel({
   const openDetails = async (item) => {
     setSelectedExt(item)
     setDetailsReadme(item.readmeMarkdown || '')
+    setBrokenScreenshots({})
     if (item.source === 'openvsx' || (!item.source && item.namespace && item.name)) {
       if (isOffline) return
       setDetailsLoading(true)
@@ -148,7 +263,7 @@ export default function ExtensionsPanel({
         setSelectedExt((prev) => ({ ...prev, ...meta, source: 'openvsx' }))
         setDetailsReadme(readme)
       } catch (_) {
-        // Keep existing summary fields if offline or meta fails
+        // Keep summary metadata if details fetch fails
       } finally {
         setDetailsLoading(false)
       }
@@ -157,22 +272,52 @@ export default function ExtensionsPanel({
 
   const installOpenVsxExtension = async (item, versionOverride = null) => {
     if (!extHost) return
+    const compat = getEffectiveCompatibility(item, installedById.get(item.id))
+    if (!compat.canInstall) {
+      onShowToast?.(compat.reason, 'info')
+      openDetails({ ...item, source: 'openvsx' })
+      return
+    }
+
     setBusyId(item.id)
     try {
       const meta = versionOverride ? item : await fetchOpenVsxMeta(item.namespace, item.name)
+      const verifiedCompat = getEffectiveCompatibility(meta, null)
+      if (!verifiedCompat.canInstall) {
+        onShowToast?.(verifiedCompat.reason, 'info')
+        setSelectedExt((prev) => (prev?.id === item.id ? { ...prev, ...meta } : prev))
+        return
+      }
+
       const targetVersion = versionOverride || meta.version
       const { arrayBuffer, sha256 } = await downloadOpenVsxVsix(item.namespace, item.name, targetVersion)
       const parsed = await parseVsixInWorker(arrayBuffer)
 
       if (!parsed.canInstall) {
-        onShowToast?.(parsed.supportMessage || 'Needs the VS Code extension host: not supported on the web version', 'error')
+        onShowToast?.(parsed.supportMessage || 'Needs the VS Code extension API — cannot run on the web', 'error')
         setSelectedExt((prev) =>
-          prev?.id === item.id ? { ...prev, ...parsed, version: targetVersion, supportCheckDone: true } : prev
+          prev?.id === item.id
+            ? {
+                ...prev,
+                ...parsed,
+                version: targetVersion,
+                compatibility: {
+                  status: verifiedCompat.status === 'ai' ? 'ai' : 'ide',
+                  label: verifiedCompat.status === 'ai' ? 'AI assistant' : 'Needs desktop IDE',
+                  badgeVariant: verifiedCompat.status === 'ai' ? 'ai' : 'ide',
+                  canInstall: false,
+                  reason: parsed.supportMessage
+                }
+              }
+            : prev
         )
         return
       }
 
       const readme = parsed.readmeMarkdown || (await fetchOpenVsxReadme(item.namespace, item.name, targetVersion))
+      const proxiedIcon = getProxiedIconUrl(item.namespace, item.name, targetVersion, meta.iconUrl || item.iconUrl)
+      const cachedIconDataUrl = proxiedIcon ? await fetchAndCacheIconDataUrl(item.id, proxiedIcon) : null
+
       const saved = await extHost.installExtension({
         id: item.id,
         source: 'openvsx',
@@ -180,16 +325,27 @@ export default function ExtensionsPanel({
         name: item.name,
         displayName: parsed.displayName || meta.displayName || item.name,
         publisher: parsed.publisher || meta.publisher || item.namespace,
+        verified: Boolean(meta.verified ?? item.verified),
         version: targetVersion,
         description: parsed.description || meta.description || '',
         license: parsed.license || meta.license || 'Unknown',
         downloadCount: meta.downloadCount || item.downloadCount || 0,
-        iconUrl: getProxiedIconUrl(item.namespace, item.name, targetVersion),
+        averageRating: meta.averageRating ?? item.averageRating ?? null,
+        openVsxUrl: meta.openVsxUrl || item.openVsxUrl || null,
+        iconUrl: proxiedIcon,
+        cachedIconDataUrl,
         readmeMarkdown: readme,
         checksum: sha256,
         supported: parsed.supported,
         supportStatus: parsed.supportStatus,
         supportMessage: parsed.supportMessage,
+        compatibility: {
+          status: 'web',
+          label: 'Works on web',
+          badgeVariant: 'web',
+          canInstall: true,
+          reason: 'Data-only extension running locally in OffCode.'
+        },
         ignoredContributions: parsed.ignoredContributions,
         contributions: parsed.contributions,
         enabled: true
@@ -294,20 +450,32 @@ export default function ExtensionsPanel({
     })
   }
 
-  // Filter built-ins + installed for Installed / Browse views
+  const handleCopyVsCodeUri = async (id) => {
+    const uri = `vscode:extension/${id}`
+    const ok = await copyToClipboard(uri)
+    if (ok) {
+      setCopiedLinkId(id)
+      onShowToast?.(`Copied ${uri}`, 'success')
+      setTimeout(() => setCopiedLinkId(null), 1800)
+    }
+  }
+
   const filteredInstalled = installed.filter((ext) => {
     const q = query.trim().toLowerCase()
     if (!q) return true
     return (
-      ext.displayName?.toLowerCase().includes(q) ||
-      ext.name?.toLowerCase().includes(q) ||
-      ext.publisher?.toLowerCase().includes(q) ||
-      ext.description?.toLowerCase().includes(q)
+      (ext.displayName || '').toLowerCase().includes(q) ||
+      (ext.name || '').toLowerCase().includes(q) ||
+      (ext.description || '').toLowerCase().includes(q)
     )
   })
 
   const filteredBuiltins = BUILTIN_NATIVE_EXTENSIONS.filter((b) => {
-    if (category !== 'All' && b.category !== category) return false
+    const matchesCat =
+      category === 'All' ||
+      b.category.toLowerCase() === category.toLowerCase() ||
+      (category === 'Languages' && b.category === 'Snippets')
+    if (!matchesCat) return false
     const q = query.trim().toLowerCase()
     if (!q) return true
     return (
@@ -318,35 +486,113 @@ export default function ExtensionsPanel({
   })
 
   const activeRecs = recommendedExtensions.filter(
-    (rec) => !installedById.has(rec.id) && !ignoredRecommendations.includes(rec.id)
+    (r) => !installedById.has(r.id) && !ignoredRecommendations.includes(r.id)
   )
 
-  const updatesList = Object.entries(updatesMap).map(([id, info]) => ({
-    installed: installedById.get(id),
-    latestVersion: info.latestVersion,
-    meta: info.meta
-  })).filter((u) => u.installed)
+  const updatesList = Object.entries(updatesMap)
+    .map(([id, info]) => ({ installed: installedById.get(id), ...info }))
+    .filter((u) => u.installed)
 
-  // Details view
+  const renderOpenVsxCard = (ext) => {
+    const installedRecord = installedById.get(ext.id)
+    const isInst = Boolean(installedRecord)
+    const compat = getEffectiveCompatibility(ext, installedRecord)
+    const openDetailsItem = { ...ext, source: 'openvsx' }
+
+    return (
+      <div
+        key={ext.id}
+        className="ext-card"
+        role="button"
+        tabIndex={0}
+        onClick={() => openDetails(openDetailsItem)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            openDetails(openDetailsItem)
+          }
+        }}
+      >
+        <ExtensionIcon ext={ext} isOffline={isOffline} size={32} />
+        <div className="ext-card-main">
+          <div className="ext-card-title-row">
+            <span className="ext-card-name" title={ext.displayName || ext.name}>
+              {ext.displayName || ext.name}
+            </span>
+            {isInst ? (
+              <span className="ext-compat-pill web">Installed</span>
+            ) : compat.status === 'web' ? (
+              <button
+                type="button"
+                className="btn-flat btn-xs btn-primary"
+                disabled={busyId === ext.id}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  installOpenVsxExtension(ext)
+                }}
+              >
+                {busyId === ext.id ? '...' : 'Install'}
+              </button>
+            ) : (
+              <span className={`ext-compat-pill ${compat.badgeVariant}`} title={compat.reason}>
+                {compat.label}
+              </span>
+            )}
+          </div>
+          <div className="ext-card-desc">{ext.description || 'No description provided.'}</div>
+          <div className="ext-card-foot">
+            <span className="ext-publisher-line">
+              <span>{ext.publisher || ext.namespace}</span>
+              {ext.verified && (
+                <BadgeCheck size={12} className="ext-verified-icon" title="Verified publisher" aria-label="Verified publisher" />
+              )}
+              {ext.version ? <span>· v{ext.version}</span> : null}
+            </span>
+            <span className="ext-card-metrics">
+              {typeof ext.downloadCount === 'number' && (
+                <span>{formatDownloadCount(ext.downloadCount)} ↓</span>
+              )}
+              {typeof ext.averageRating === 'number' && (
+                <span className="ext-rating-mini">
+                  <Star size={10} fill="currentColor" /> {ext.averageRating.toFixed(1)}
+                </span>
+              )}
+            </span>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // Details Page View
   if (selectedExt) {
     const installedRecord = installedById.get(selectedExt.id)
     const activeRecord = installedRecord || selectedExt
-    const themes = activeRecord.contributions?.themes || []
+    const isNative = activeRecord.source === 'native' || activeRecord.source === 'file'
+    const compat = getEffectiveCompatibility(activeRecord, installedRecord)
+    const openVsxHref =
+      activeRecord.openVsxUrl ||
+      (activeRecord.namespace && activeRecord.name
+        ? `https://open-vsx.org/extension/${encodeURIComponent(activeRecord.namespace)}/${encodeURIComponent(activeRecord.name)}`
+        : null)
+
+    const themes = activeRecord.contributions?.themes || activeRecord.contributes?.themes || []
+    const commands = activeRecord.contributions?.commands || activeRecord.contributes?.commands || []
     const snippets = activeRecord.contributions?.snippets || {}
-    const commands = activeRecord.contributions?.commands || []
-    const isUnsupported = activeRecord.supportCheckDone && activeRecord.canInstall === false
+    const builtinMatch = BUILTIN_NATIVE_EXTENSIONS.find((b) => b.id === activeRecord.id)
+    const screenshots = !isOffline ? extractScreenshotsFromReadme(detailsReadme, activeRecord) : []
 
     return (
-      <aside className="extensions-panel" aria-label="Extension Details">
+      <aside className="extensions-panel" aria-label="Extension details">
         <div className="ext-details-header">
           <button
             type="button"
-            className="btn-icon-subtle"
+            className="btn-icon-subtle ext-back-btn"
             onClick={() => {
               onClearPreviewTheme?.()
               setSelectedExt(null)
             }}
-            aria-label="Back to Extensions list"
+            aria-label="Back to extensions list"
           >
             <ArrowLeft size={14} />
             <span>Back</span>
@@ -355,75 +601,105 @@ export default function ExtensionsPanel({
 
         <div className="ext-details-body">
           <div className="ext-details-hero">
-            <div className="ext-icon-box large">
-              {activeRecord.iconUrl || (activeRecord.namespace && activeRecord.name && activeRecord.version) ? (
-                <img
-                  src={activeRecord.iconUrl || getProxiedIconUrl(activeRecord.namespace, activeRecord.name, activeRecord.version)}
-                  alt=""
-                  onError={(e) => { e.currentTarget.style.display = 'none' }}
-                />
-              ) : (
-                <Puzzle size={24} />
-              )}
-            </div>
+            <ExtensionIcon ext={activeRecord} isOffline={isOffline} size={44} />
             <div className="ext-hero-meta">
               <h3>{activeRecord.displayName || activeRecord.name}</h3>
-              <div className="ext-subline">
-                {activeRecord.publisher || activeRecord.namespace} · v{activeRecord.version}
+              <div className="ext-subline ext-publisher-line">
+                <span>{activeRecord.publisher || activeRecord.namespace || 'Community'}</span>
+                {activeRecord.verified && (
+                  <BadgeCheck size={13} className="ext-verified-icon" title="Verified publisher on Open VSX" />
+                )}
+                <span>· v{activeRecord.version || '1.0.0'}</span>
               </div>
               <div className="ext-stats-row">
+                <span className={`ext-compat-pill ${compat.badgeVariant}`}>
+                  {compat.status === 'web' && <Globe size={10} />}
+                  {compat.status === 'ai' && <Bot size={10} />}
+                  {compat.status === 'ide' && <Laptop size={10} />}
+                  <span>{compat.label}</span>
+                </span>
                 {activeRecord.license && <span className="ext-chip">{activeRecord.license}</span>}
                 {typeof activeRecord.downloadCount === 'number' && activeRecord.downloadCount > 0 && (
-                  <span className="ext-chip">{activeRecord.downloadCount.toLocaleString()} downloads</span>
+                  <span className="ext-chip">{formatDownloadCount(activeRecord.downloadCount)} downloads</span>
                 )}
-                {activeRecord.supportStatus && (
-                  <span className={`ext-support-badge ${activeRecord.supportStatus}`}>
-                    {activeRecord.supportStatus === 'supported'
-                      ? 'Supported'
-                      : activeRecord.supportStatus === 'partial'
-                      ? 'Partially Supported'
-                      : 'Unsupported on Web'}
+                {typeof activeRecord.averageRating === 'number' && (
+                  <span className="ext-chip">
+                    ★ {activeRecord.averageRating.toFixed(1)}
+                    {activeRecord.reviewCount ? ` (${activeRecord.reviewCount})` : ''}
                   </span>
                 )}
               </div>
+              {Array.isArray(activeRecord.categories) && activeRecord.categories.length > 0 && (
+                <div className="ext-stats-row">
+                  {activeRecord.categories.slice(0, 4).map((c) => (
+                    <span key={c} className="ext-chip">{c}</span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
           <p className="ext-desc">{activeRecord.description}</p>
 
-          {activeRecord.supportMessage && (
-            <div className={`ext-notice ${isUnsupported ? 'danger' : activeRecord.supportStatus === 'partial' ? 'warning' : 'info'}`}>
-              {activeRecord.supportMessage}
-            </div>
-          )}
+          <div className={`ext-notice ${compat.status === 'web' ? 'info' : 'warning'}`}>
+            {compat.reason}
+          </div>
 
-          {Array.isArray(activeRecord.ignoredContributions) && activeRecord.ignoredContributions.length > 0 && (
-            <div className="ext-ignored-list">
-              <strong>Ignored in Web mode:</strong> {activeRecord.ignoredContributions.join(', ')}
-            </div>
-          )}
-
-          {Array.isArray(activeRecord.permissions) && activeRecord.permissions.length > 0 && (
-            <div className="ext-ignored-list">
-              <strong>Sandbox permissions:</strong> {activeRecord.permissions.join(', ')}
+          {installedRecord?.lastError && (
+            <div className="ext-notice danger">
+              Automatically disabled after worker error: {installedRecord.lastError}
             </div>
           )}
 
           <div className="ext-actions-row">
             {!installedRecord ? (
-              <button
-                type="button"
-                className="btn-flat btn-primary btn-xs"
-                disabled={isUnsupported || busyId === activeRecord.id}
-                onClick={() => {
-                  const builtin = BUILTIN_NATIVE_EXTENSIONS.find((b) => b.id === activeRecord.id)
-                  if (builtin) handleInstallBuiltin(builtin)
-                  else installOpenVsxExtension(activeRecord)
-                }}
-              >
-                <Download size={12} />
-                <span>{busyId === activeRecord.id ? 'Installing...' : isUnsupported ? 'Unsupported' : 'Install'}</span>
-              </button>
+              compat.canInstall ? (
+                <button
+                  type="button"
+                  className="btn-flat btn-primary btn-xs"
+                  disabled={busyId === activeRecord.id || detailsLoading}
+                  onClick={() => {
+                    if (builtinMatch) handleInstallBuiltin(builtinMatch)
+                    else installOpenVsxExtension(activeRecord)
+                  }}
+                >
+                  <Download size={12} />
+                  <span>{busyId === activeRecord.id ? 'Installing...' : 'Install'}</span>
+                </button>
+              ) : (
+                <>
+                  {openVsxHref && (
+                    <a
+                      href={openVsxHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-flat btn-primary btn-xs"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <ExternalLink size={12} />
+                      <span>Open on Open VSX</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-flat btn-secondary btn-xs"
+                    onClick={() => handleCopyVsCodeUri(activeRecord.id)}
+                  >
+                    {copiedLinkId === activeRecord.id ? <Check size={12} /> : <Copy size={12} />}
+                    <span>Copy VS Code install link</span>
+                  </button>
+                  {compat.status === 'ai' && onOpenAiAssistant && (
+                    <button
+                      type="button"
+                      className="btn-flat btn-secondary btn-xs"
+                      onClick={onOpenAiAssistant}
+                    >
+                      <Sparkles size={12} />
+                      <span>Open OffCode AI Assistant</span>
+                    </button>
+                  )}
+                </>
+              )
             ) : (
               <>
                 <button
@@ -455,12 +731,12 @@ export default function ExtensionsPanel({
               </>
             )}
 
-            {isHost && onRecommendForRoom && (
+            {isHost && onRecommendForRoom && compat.canInstall && (
               <button
                 type="button"
                 className="btn-flat btn-secondary btn-xs"
                 onClick={() => onRecommendForRoom(activeRecord)}
-                title="Recommend this extension to everyone in the room"
+                title="Recommend this web-compatible extension to everyone in the room"
               >
                 <Sparkles size={12} />
                 <span>Recommend</span>
@@ -482,7 +758,7 @@ export default function ExtensionsPanel({
                       <div className="ext-theme-swatch" style={{ background: pal.bg, color: pal.fg }}>
                         <span style={{ color: pal.tokenSamples.keyword }}>const</span>{' '}
                         <span style={{ color: pal.tokenSamples.func }}>hi</span>{' '}
-                        <span style={{ color: pal.tokenSamples.string }}>"ok"</span>
+                        <span style={{ color: pal.tokenSamples.string }}>&quot;ok&quot;</span>
                       </div>
                       <div className="ext-theme-info">
                         <span>{th.label}</span>
@@ -543,17 +819,49 @@ export default function ExtensionsPanel({
             </div>
           )}
 
+          {screenshots.filter((s) => !brokenScreenshots[s.url]).length > 0 && (
+            <div className="ext-section">
+              <h4>Screenshots</h4>
+              <div className="ext-screenshots-grid">
+                {screenshots
+                  .filter((s) => !brokenScreenshots[s.url])
+                  .map((s) => (
+                    <a
+                      key={s.url}
+                      href={s.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ext-screenshot-card"
+                      title={s.alt}
+                    >
+                      <img
+                        src={s.proxiedUrl}
+                        alt={s.alt}
+                        loading="lazy"
+                        decoding="async"
+                        onError={() => setBrokenScreenshots((prev) => ({ ...prev, [s.url]: true }))}
+                      />
+                    </a>
+                  ))}
+              </div>
+            </div>
+          )}
+
           <div className="ext-section">
             <h4>README</h4>
             {detailsLoading ? (
-              <div className="ext-empty">Loading README...</div>
+              <div className="ext-empty">Loading README &amp; manifest...</div>
             ) : detailsReadme ? (
               <div
                 className="ext-readme"
-                dangerouslySetInnerHTML={{ __html: renderSanitizedReadme(detailsReadme) }}
+                dangerouslySetInnerHTML={{
+                  __html: renderSanitizedReadme(detailsReadme, activeRecord)
+                }}
               />
             ) : (
-              <div className="ext-empty">No README available.</div>
+              <div className="ext-empty">
+                {isNative ? 'Built-in OffCode MIT extension.' : 'No README provided by publisher.'}
+              </div>
             )}
           </div>
         </div>
@@ -669,7 +977,11 @@ export default function ExtensionsPanel({
         <input
           type="search"
           className="ext-search-input"
-          placeholder={activeTab === 'browse' ? 'Search Open VSX & OffCode...' : 'Filter installed extensions...'}
+          placeholder={
+            activeTab === 'browse'
+              ? 'Search Open VSX (AI, Python, themes, linters...)'
+              : 'Filter installed extensions...'
+          }
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
@@ -708,6 +1020,7 @@ export default function ExtensionsPanel({
             >
               <option value="relevance">Relevance</option>
               <option value="downloads">Downloads</option>
+              <option value="rating">Rating</option>
               <option value="newest">Newest</option>
             </select>
           </div>
@@ -744,13 +1057,7 @@ export default function ExtensionsPanel({
                     }
                   }}
                 >
-                  <div className="ext-icon-box">
-                    {ext.iconUrl ? (
-                      <img src={ext.iconUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} />
-                    ) : (
-                      <Puzzle size={16} />
-                    )}
-                  </div>
+                  <ExtensionIcon ext={ext} isOffline={isOffline} size={32} />
                   <div className="ext-card-main">
                     <div className="ext-card-title-row">
                       <span className="ext-card-name">{ext.displayName || ext.name}</span>
@@ -770,60 +1077,84 @@ export default function ExtensionsPanel({
 
         {activeTab === 'browse' && (
           <>
-            {/* Curated Built-in OffCode-Native Extensions (always work offline!) */}
-            <div className="ext-group-label">OffCode Curated Built-ins (Offline Ready · MIT)</div>
-            {filteredBuiltins.map((b) => {
-              const isInst = installedById.has(b.id)
-              return (
-                <div
-                  key={b.id}
-                  className="ext-card"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => openDetails({ ...b, source: 'native', supported: true, supportStatus: 'supported' })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      openDetails({ ...b, source: 'native', supported: true, supportStatus: 'supported' })
-                    }
-                  }}
-                >
-                  <div className="ext-icon-box native">
-                    <Sparkles size={15} />
-                  </div>
-                  <div className="ext-card-main">
-                    <div className="ext-card-title-row">
-                      <span className="ext-card-name">{b.displayName}</span>
-                      <button
-                        type="button"
-                        className={`btn-flat btn-xs ${isInst ? 'btn-secondary' : 'btn-primary'}`}
-                        disabled={busyId === b.id}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          if (isInst) extHost?.uninstall(b.id)
-                          else handleInstallBuiltin(b)
-                        }}
-                      >
-                        {isInst ? 'Installed' : busyId === b.id ? '...' : 'Install'}
-                      </button>
-                    </div>
-                    <div className="ext-card-desc">{b.description}</div>
-                    <div className="ext-card-foot">
-                      <span>{b.category} · {b.license}</span>
-                    </div>
-                  </div>
+            {/* Compact OffCode Web Built-ins Drawer (expands automatically when searching for built-ins) */}
+            {(filteredBuiltins.length > 0 && (query.trim() || showBuiltins)) && (
+              <>
+                <div className="ext-group-label-row">
+                  <span className="ext-group-label">OffCode Web Built-ins (Run in Browser · MIT)</span>
+                  {!query.trim() && (
+                    <button
+                      type="button"
+                      className="ext-inline-toggle"
+                      onClick={() => setShowBuiltins(false)}
+                    >
+                      Hide
+                    </button>
+                  )}
                 </div>
-              )
-            })}
+                {filteredBuiltins.map((b) => {
+                  const isInst = installedById.has(b.id)
+                  return (
+                    <div
+                      key={b.id}
+                      className="ext-card"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openDetails({ ...b, source: 'native', supported: true })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          openDetails({ ...b, source: 'native', supported: true })
+                        }
+                      }}
+                    >
+                      <ExtensionIcon ext={{ ...b, source: 'native' }} isOffline={isOffline} size={32} />
+                      <div className="ext-card-main">
+                        <div className="ext-card-title-row">
+                          <span className="ext-card-name">{b.displayName}</span>
+                          <button
+                            type="button"
+                            className={`btn-flat btn-xs ${isInst ? 'btn-secondary' : 'btn-primary'}`}
+                            disabled={busyId === b.id}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (isInst) extHost?.uninstall(b.id)
+                              else handleInstallBuiltin(b)
+                            }}
+                          >
+                            {isInst ? 'Installed' : busyId === b.id ? '...' : 'Install'}
+                          </button>
+                        </div>
+                        <div className="ext-card-desc">{b.description}</div>
+                        <div className="ext-card-foot">
+                          <span>{b.category} · {b.license} · Works on web</span>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </>
+            )}
 
-            <div className="ext-group-label">Open VSX Registry (Data-only Themes, Snippets, Configs)</div>
+            {!query.trim() && !showBuiltins && (
+              <button
+                type="button"
+                className="ext-builtins-disclosure"
+                onClick={() => setShowBuiltins(true)}
+              >
+                <Sparkles size={12} />
+                <span>OffCode Browser Built-ins ({BUILTIN_NATIVE_EXTENSIONS.length} themes, Prettier, Vim, Emmet)</span>
+                <ChevronDown size={12} />
+              </button>
+            )}
+
             {isOffline ? (
               <div className="ext-empty">
                 <WifiOff size={22} />
-                <p>You are offline. Connect to browse Open VSX; installed extensions above still work offline.</p>
+                <p>You are offline. Reconnect to browse Open VSX; installed extensions above continue working offline.</p>
               </div>
             ) : browseLoading ? (
-              <div className="ext-empty">Searching Open VSX...</div>
+              <div className="ext-empty">Searching Open VSX catalog...</div>
             ) : browseError ? (
               <div className="ext-empty">
                 <AlertTriangle size={20} />
@@ -832,61 +1163,51 @@ export default function ExtensionsPanel({
                   Retry
                 </button>
               </div>
+            ) : isDiscoverView && discoverData ? (
+              <>
+                <div className="ext-group-label-row">
+                  <span className="ext-group-label">AI Coding Assistants (Open VSX)</span>
+                  {onOpenAiAssistant && (
+                    <button
+                      type="button"
+                      className="ext-inline-toggle"
+                      onClick={onOpenAiAssistant}
+                      title="Open OffCode's built-in BYOK AI Assistant"
+                    >
+                      Use Web AI Key
+                    </button>
+                  )}
+                </div>
+                {(discoverData.aiAssistants || []).map(renderOpenVsxCard)}
+
+                <div className="ext-group-label" style={{ marginTop: 6 }}>
+                  Popular on Open VSX ({formatDownloadCount(browseTotal)} extensions)
+                </div>
+                {(discoverData.popular || []).map(renderOpenVsxCard)}
+
+                <div className="ext-pagination">
+                  <span>Showing top {discoverData.popular?.length || 0} of {browseTotal.toLocaleString()}</span>
+                  <button
+                    type="button"
+                    className="btn-flat btn-secondary btn-xs"
+                    disabled={(discoverData.popular?.length || 0) < PAGE_SIZE}
+                    onClick={() => {
+                      setSort('downloads')
+                      setOffset(PAGE_SIZE)
+                    }}
+                  >
+                    Next <ChevronRight size={12} />
+                  </button>
+                </div>
+              </>
             ) : browseResults.length === 0 ? (
               <div className="ext-empty">No matching Open VSX extensions found.</div>
             ) : (
               <>
-                {browseResults.map((ext) => {
-                  const isInst = installedById.has(ext.id)
-                  return (
-                    <div
-                      key={ext.id}
-                      className="ext-card"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => openDetails({ ...ext, source: 'openvsx' })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          openDetails({ ...ext, source: 'openvsx' })
-                        }
-                      }}
-                    >
-                      <div className="ext-icon-box">
-                        {ext.hasIcon ? (
-                          <img
-                            src={getProxiedIconUrl(ext.namespace, ext.name, ext.version)}
-                            alt=""
-                            onError={(e) => { e.currentTarget.style.display = 'none' }}
-                          />
-                        ) : (
-                          <Puzzle size={16} />
-                        )}
-                      </div>
-                      <div className="ext-card-main">
-                        <div className="ext-card-title-row">
-                          <span className="ext-card-name">{ext.displayName}</span>
-                          <button
-                            type="button"
-                            className={`btn-flat btn-xs ${isInst ? 'btn-secondary' : 'btn-primary'}`}
-                            disabled={busyId === ext.id}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              if (isInst) openDetails({ ...ext, source: 'openvsx' })
-                              else installOpenVsxExtension(ext)
-                            }}
-                          >
-                            {isInst ? 'Installed' : busyId === ext.id ? '...' : 'Install'}
-                          </button>
-                        </div>
-                        <div className="ext-card-desc">{ext.description}</div>
-                        <div className="ext-card-foot">
-                          <span>{ext.publisher} · {ext.downloadCount.toLocaleString()} ↓</span>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
+                <div className="ext-group-label">
+                  Open VSX Catalog ({browseTotal.toLocaleString()} results)
+                </div>
+                {browseResults.map(renderOpenVsxCard)}
                 <div className="ext-pagination">
                   <button
                     type="button"
@@ -937,6 +1258,7 @@ export default function ExtensionsPanel({
             ) : (
               updatesList.map((u) => (
                 <div key={u.installed.id} className="ext-card">
+                  <ExtensionIcon ext={u.installed} isOffline={isOffline} size={32} />
                   <div className="ext-card-main">
                     <div className="ext-card-title-row">
                       <span className="ext-card-name">{u.installed.displayName}</span>
@@ -959,63 +1281,63 @@ export default function ExtensionsPanel({
 
       {/* Permission Prompt Modal */}
       {pendingPermissionPrompt && (
-        <div className="modal-overlay runtimes-overlay" role="dialog" aria-modal="true">
-          <div className="modal-content ext-confirm-modal">
-            <h3>Extension Permissions Request</h3>
+        <div className="modal-backdrop" onClick={() => setPendingPermissionPrompt(null)}>
+          <div className="modal-card ext-confirm-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Permission Request</h3>
             <p>
-              <strong>{pendingPermissionPrompt.extension.displayName}</strong> requests the following sandboxed permissions:
+              <strong>{pendingPermissionPrompt.extension.displayName}</strong> requests these sandbox permissions:
             </p>
             <ul className="ext-perm-list">
-              {pendingPermissionPrompt.extension.permissions.map((p) => (
-                <li key={p}><code>{p}</code></li>
+              {pendingPermissionPrompt.extension.permissions.map((perm) => (
+                <li key={perm}><code>{perm}</code></li>
               ))}
             </ul>
             <p className="ext-subline">
-              Code runs inside a restricted Web Worker with no DOM, no network, and a 2.5s call timeout.
+              Runs inside a network-blocked Web Worker. No server access, cookies, or peer data is exposed.
             </p>
-            <div className="ext-actions-row">
+            <div className="modal-actions">
               <button
                 type="button"
-                className="btn-flat btn-secondary btn-xs"
+                className="btn-flat btn-secondary"
                 onClick={() => setPendingPermissionPrompt(null)}
               >
                 Cancel
               </button>
               <button
                 type="button"
-                className="btn-flat btn-primary btn-xs"
+                className="btn-flat btn-primary"
                 onClick={pendingPermissionPrompt.onApprove}
               >
-                Allow &amp; Install
+                Install &amp; Grant
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Strong Warning for Installing from Local File */}
+      {/* Local File Install Warning */}
       {pendingFileWarning && (
-        <div className="modal-overlay runtimes-overlay" role="dialog" aria-modal="true">
-          <div className="modal-content ext-confirm-modal">
-            <h3><AlertTriangle size={16} /> Untrusted Local File Warning</h3>
+        <div className="modal-backdrop" onClick={() => setPendingFileWarning(null)}>
+          <div className="modal-card ext-confirm-modal" onClick={(e) => e.stopPropagation()}>
+            <h3><AlertTriangle size={16} /> Review Local Extension File</h3>
             <p>
-              You are about to install <strong>{pendingFileWarning.file.name}</strong> from your computer.
-              Only install extension files from authors you trust.
+              Installing <strong>{pendingFileWarning.file.name}</strong> from your disk.
+              Data-only `.vsix` themes/snippets never execute code; `.json` manifests run inside a sandboxed worker.
             </p>
-            <div className="ext-actions-row">
+            <div className="modal-actions">
               <button
                 type="button"
-                className="btn-flat btn-secondary btn-xs"
+                className="btn-flat btn-secondary"
                 onClick={() => setPendingFileWarning(null)}
               >
                 Cancel
               </button>
               <button
                 type="button"
-                className="btn-flat btn-danger btn-xs"
+                className="btn-flat btn-primary"
                 onClick={pendingFileWarning.onConfirm}
               >
-                Install Anyway
+                Continue Install
               </button>
             </div>
           </div>
